@@ -35,7 +35,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build web bundle
         run: npm run build
@@ -65,25 +65,30 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
-      - name: Setup Java 17
+      - name: Setup Java 17 (Gradle 8.2 / Capacitor 6)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify preinstalled Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
+          ls -la "${ANDROID_HOME}/platforms" || true
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build web bundle
         run: npm run build
 
-      - name: Package OTA web-bundle.zip & version.json
+      - name: Package OTA Bundle (dist.zip, web-bundle.zip & version.json)
         run: |
           VERSION="1.0.$(date +%Y%m%d%H%M%S)-${GITHUB_SHA::7}"
-          (cd dist && zip -r ../web-bundle.zip .)
+          (cd dist && zip -r ../dist.zip .)
+          cp dist.zip web-bundle.zip
           cat <<EOF > version.json
           {
             "version": "${VERSION}",
@@ -93,17 +98,21 @@ jobs:
           EOF
           cat version.json
 
-      - name: Sync Capacitor Android
-        run: npx cap sync android
+      - name: Ensure Android project & sync Capacitor
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          chmod +x android/gradlew
 
-      - name: Build Android APK (Signed if Keystore Secrets exist, else Debug)
+      - name: Build Android APK (Signed Release if Keystore Secrets exist, else Debug)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x android/gradlew
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "Building signed release APK using GitHub Secrets Keystore..."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
@@ -123,7 +132,18 @@ jobs:
             cd ..
             cp android/app/build/outputs/apk/debug/app-debug.apk Mapo.apk
           fi
-          ls -lh Mapo.apk web-bundle.zip version.json
+          ls -lh Mapo.apk dist.zip web-bundle.zip version.json
+
+      - name: Upload Mapo.apk & OTA Bundle as Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapo-android-apk-and-ota
+          path: |
+            Mapo.apk
+            dist.zip
+            web-bundle.zip
+            version.json
+          retention-days: 30
 
       - name: Publish Mapo.apk & OTA Bundle to GitHub Release (latest)
         env:
@@ -135,4 +155,4 @@ jobs:
               --notes "Bản phát hành tự động mới nhất của Mapo (Android APK & OTA Live Update Bundle)." \
               --latest
           fi
-          gh release upload latest Mapo.apk web-bundle.zip version.json --clobber
+          gh release upload latest Mapo.apk dist.zip web-bundle.zip version.json --clobber
