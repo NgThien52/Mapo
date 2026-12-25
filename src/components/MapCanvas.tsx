@@ -9,6 +9,7 @@ import type {
   MapOverlaysState,
   MeasureState,
   PhotoCheckIn,
+  PlaceDetailData,
   RoadAlert,
   RouteData,
   RouteOption,
@@ -16,7 +17,9 @@ import type {
   UiTextScaleMode,
 } from '../types/mapo';
 import {
+  calculateHaversineKm,
   clearMapTextSizeCache,
+  fetchViewportPois,
   formatDistance,
   formatDuration,
   getFallbackOsmStyleSpec,
@@ -64,12 +67,16 @@ interface MapCanvasProps {
   onAddMeasurePoint: (lngLat: [number, number]) => void;
   onSelectRouteIndex?: (index: number) => void;
   onMapTapInspect?: (coords: GeoPoint) => void;
+  onSelectPoiInstant?: (poi: PlaceDetailData) => void;
   onUserDragMap?: () => void;
   onNavCameraFree?: () => void;
 }
 
 const TRAFFIC_SOURCE_ID = 'mapo-traffic-source';
 const TRAFFIC_LAYER_ID = 'mapo-traffic-layer';
+
+const INTERACTIVE_POIS_SOURCE_ID = 'interactive-pois-source';
+const INTERACTIVE_POIS_LAYER_ID = 'interactive-pois-layer';
 
 const ALT_ROUTES_SOURCE_ID = 'mapo-alt-routes-source';
 const ALT_ROUTES_CASING_LAYER_ID = 'mapo-alt-routes-casing';
@@ -109,6 +116,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onAddMeasurePoint,
   onSelectRouteIndex,
   onMapTapInspect,
+  onSelectPoiInstant,
   onUserDragMap,
   onNavCameraFree,
 }) => {
@@ -131,9 +139,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const onAddMeasurePointRef = useRef(onAddMeasurePoint);
   const onSelectRouteIndexRef = useRef(onSelectRouteIndex);
   const onMapTapInspectRef = useRef(onMapTapInspect);
+  const onSelectPoiInstantRef = useRef(onSelectPoiInstant);
   const onUserDragMapRef = useRef(onUserDragMap);
   const onNavCameraFreeRef = useRef(onNavCameraFree);
   const isNavigatingRef = useRef(isNavigating);
+  const userLocationRef = useRef(userLocation);
+  const viewportPoisRef = useRef<PlaceDetailData[]>([]);
+  const poiFetchTimerRef = useRef<number | null>(null);
+  const poiFetchAbortRef = useRef<AbortController | null>(null);
   const fallbackAppliedRef = useRef<boolean>(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
@@ -157,9 +170,52 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onAddMeasurePointRef.current = onAddMeasurePoint;
   onSelectRouteIndexRef.current = onSelectRouteIndex;
   onMapTapInspectRef.current = onMapTapInspect;
+  onSelectPoiInstantRef.current = onSelectPoiInstant;
   onUserDragMapRef.current = onUserDragMap;
   onNavCameraFreeRef.current = onNavCameraFree;
   isNavigatingRef.current = isNavigating;
+  userLocationRef.current = userLocation;
+
+  const syncInteractivePoisLayer = (map: maplibregl.Map, pois: PlaceDetailData[]) => {
+    if (!map.isStyleLoaded()) return;
+
+    const geojson: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: pois.map((p) => ({
+        type: 'Feature',
+        properties: {
+          poiId: p.id,
+          name: p.name,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [p.coords.lng, p.coords.lat],
+        },
+      })),
+    };
+
+    const src = map.getSource(INTERACTIVE_POIS_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+    if (src) {
+      src.setData(geojson);
+    } else {
+      map.addSource(INTERACTIVE_POIS_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson,
+      });
+      map.addLayer({
+        id: INTERACTIVE_POIS_LAYER_ID,
+        type: 'circle',
+        source: INTERACTIVE_POIS_SOURCE_ID,
+        minzoom: 15,
+        paint: {
+          'circle-radius': 16,
+          'circle-color': '#0EA5E9',
+          'circle-opacity': 0.01,
+          'circle-stroke-width': 0,
+        },
+      });
+    }
+  };
 
   const syncTrafficLayer = (map: maplibregl.Map, enabled: boolean) => {
     if (!map.isStyleLoaded()) return;
@@ -442,6 +498,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     map.on('style.load', () => {
       applyGradingOnce();
       syncTrafficLayer(map, overlaysRef.current.traffic);
+      syncInteractivePoisLayer(map, viewportPoisRef.current);
       syncRouteLayer(
         map,
         routeRef.current,
@@ -455,6 +512,82 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       if (map.isStyleLoaded()) {
         applyGradingOnce();
       }
+    });
+
+    // Preload interactive viewport POIs when zoomed in (>= 15.5) with 600ms debounce
+    const scheduleViewportPoiLoad = () => {
+      if (poiFetchTimerRef.current !== null) {
+        window.clearTimeout(poiFetchTimerRef.current);
+      }
+      if (map.getZoom() < 15.5) return;
+
+      poiFetchTimerRef.current = window.setTimeout(async () => {
+        if (map.getZoom() < 15.5) return;
+        const b = map.getBounds();
+        const latPad = (b.getNorth() - b.getSouth()) * 0.15;
+        const lngPad = (b.getEast() - b.getWest()) * 0.15;
+
+        poiFetchAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        poiFetchAbortRef.current = ctrl;
+
+        const pois = await fetchViewportPois(
+          {
+            south: b.getSouth() - latPad,
+            west: b.getWest() - lngPad,
+            north: b.getNorth() + latPad,
+            east: b.getEast() + lngPad,
+          },
+          userLocationRef.current,
+          ctrl.signal
+        );
+        if (!ctrl.signal.aborted && pois.length > 0) {
+          viewportPoisRef.current = pois;
+          syncInteractivePoisLayer(map, pois);
+        }
+      }, 600);
+    };
+
+    map.on('moveend', scheduleViewportPoiLoad);
+    map.on('load', scheduleViewportPoiLoad);
+
+    // Cursor pointer feedback when hovering interactive POIs or vector POI labels
+    map.on('mousemove', (e) => {
+      if (measureRef.current.active) {
+        map.getCanvas().style.cursor = 'crosshair';
+        return;
+      }
+      if (isNavigatingRef.current) {
+        map.getCanvas().style.cursor = '';
+        return;
+      }
+
+      if (map.getLayer(INTERACTIVE_POIS_LAYER_ID)) {
+        const poiHits = map.queryRenderedFeatures(e.point, {
+          layers: [INTERACTIVE_POIS_LAYER_ID],
+        });
+        if (poiHits.length > 0) {
+          map.getCanvas().style.cursor = 'pointer';
+          return;
+        }
+      }
+
+      if (baseTypeRef.current === 'default') {
+        const features = map.queryRenderedFeatures(e.point);
+        const hasVectorPoi = features.some(
+          (f) =>
+            f.layer.type === 'symbol' &&
+            Boolean(f.properties?.name) &&
+            (f.layer.id.toLowerCase().includes('poi') ||
+              f.layer.id.toLowerCase().includes('place'))
+        );
+        if (hasVectorPoi) {
+          map.getCanvas().style.cursor = 'pointer';
+          return;
+        }
+      }
+
+      map.getCanvas().style.cursor = '';
     });
 
     map.on('click', (e) => {
@@ -474,9 +607,85 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           }
         }
       }
-      if (!isNavigatingRef.current) {
-        onMapTapInspectRef.current?.({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+      if (isNavigatingRef.current) return;
+
+      const tapCoords: GeoPoint = { lat: e.lngLat.lat, lng: e.lngLat.lng };
+
+      // 1. Direct tap on preloaded interactive POI circle (0ms instant response!)
+      if (map.getLayer(INTERACTIVE_POIS_LAYER_ID)) {
+        const poiHits = map.queryRenderedFeatures(e.point, {
+          layers: [INTERACTIVE_POIS_LAYER_ID],
+        });
+        if (poiHits.length > 0) {
+          const hitId = poiHits[0].properties?.poiId as string | undefined;
+          const found = viewportPoisRef.current.find((p) => p.id === hitId);
+          if (found) {
+            onSelectPoiInstantRef.current?.({
+              ...found,
+              distanceMeters: Math.round(
+                calculateHaversineKm(userLocationRef.current, found.coords) * 1000
+              ),
+            });
+            return;
+          }
+        }
       }
+
+      // 2. Smart Snap-to-Nearest-POI within 32m from preloaded viewport POIs (0ms instant!)
+      if (viewportPoisRef.current.length > 0) {
+        let nearest: PlaceDetailData | null = null;
+        let nearestDist = Infinity;
+        for (const p of viewportPoisRef.current) {
+          const d = calculateHaversineKm(tapCoords, p.coords) * 1000;
+          if (d <= 32 && d < nearestDist) {
+            nearestDist = d;
+            nearest = p;
+          }
+        }
+        if (nearest) {
+          onSelectPoiInstantRef.current?.({
+            ...nearest,
+            distanceMeters: Math.round(
+              calculateHaversineKm(userLocationRef.current, nearest.coords) * 1000
+            ),
+          });
+          return;
+        }
+      }
+
+      // 3. Direct tap on Vector Map POI symbol feature
+      if (baseTypeRef.current === 'default') {
+        const features = map.queryRenderedFeatures(e.point);
+        const vecPoi = features.find(
+          (f) =>
+            f.layer.type === 'symbol' &&
+            Boolean(f.properties?.name) &&
+            (f.layer.id.toLowerCase().includes('poi') ||
+              f.layer.id.toLowerCase().includes('place'))
+        );
+        if (vecPoi && vecPoi.geometry.type === 'Point') {
+          const [lng, lat] = vecPoi.geometry.coordinates;
+          const coords: GeoPoint = { lat, lng };
+          const poiName = String(vecPoi.properties?.name || '').trim();
+          if (poiName) {
+            onSelectPoiInstantRef.current?.({
+              id: `vec-poi-${lat.toFixed(5)}-${lng.toFixed(5)}`,
+              name: poiName,
+              category: 'Địa điểm nổi bật',
+              fullAddress: '',
+              coords,
+              distanceMeters: Math.round(
+                calculateHaversineKm(userLocationRef.current, coords) * 1000
+              ),
+              precision: 'exact_verified',
+            });
+            return;
+          }
+        }
+      }
+
+      // 4. General map tap -> reverse lookup POI + address via inspectMapCoordinate
+      onMapTapInspectRef.current?.(tapCoords);
     });
 
     const handleUserMapGesture = (e: { originalEvent?: Event }) => {
@@ -518,6 +727,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     mapRef.current = map;
 
     return () => {
+      if (poiFetchTimerRef.current !== null) {
+        window.clearTimeout(poiFetchTimerRef.current);
+      }
+      poiFetchAbortRef.current?.abort();
       resizeObserver?.disconnect();
       userMarkerRef.current?.remove();
       selectedPlaceMarkerRef.current?.remove();

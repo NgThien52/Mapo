@@ -14,6 +14,7 @@ import type {
   MapTapInspectResult,
   MapZoomConstraints,
   ParsedVnAddress,
+  PlaceDetailData,
   RouteData,
   RouteOption,
   RouteStep,
@@ -1080,30 +1081,163 @@ export async function searchPlaces(
   }
 }
 
-function mapOsmTagsToVietnameseCategory(tags?: Record<string, string>): string {
+export function translateOsmCategory(tags?: Record<string, string>): string {
   if (!tags) return 'Vị trí đã ghim';
   const amenity = tags.amenity;
   const tourism = tags.tourism;
   const shop = tags.shop;
   const leisure = tags.leisure;
   const office = tags.office;
+  const healthcare = tags.healthcare;
   const building = tags.building;
 
-  if (amenity === 'restaurant' || amenity === 'fast_food' || amenity === 'food_court') return 'Nhà hàng & Quán ăn';
-  if (amenity === 'cafe' || amenity === 'bar' || amenity === 'pub') return 'Quán cà phê';
-  if (amenity === 'hospital' || amenity === 'clinic' || amenity === 'pharmacy') return 'Y tế & Nhà thuốc';
-  if (amenity === 'school' || amenity === 'university' || amenity === 'college') return 'Trường học';
+  if (shop === 'hairdresser' || shop === 'beauty' || shop === 'cosmetics') {
+    return 'Tiệm cắt tóc • Salon làm đẹp';
+  }
+  if (shop === 'convenience' || shop === 'supermarket' || shop === 'mall') {
+    return 'Cửa hàng tiện lợi • Siêu thị';
+  }
+  if (amenity === 'restaurant' || amenity === 'fast_food' || amenity === 'food_court') {
+    return 'Nhà hàng';
+  }
+  if (amenity === 'cafe' || amenity === 'bar' || amenity === 'pub') {
+    return 'Quán cà phê';
+  }
+  if (
+    amenity === 'pharmacy' ||
+    amenity === 'hospital' ||
+    amenity === 'clinic' ||
+    amenity === 'dentist' ||
+    healthcare
+  ) {
+    return 'Nhà thuốc • Cơ sở y tế';
+  }
+  if (amenity === 'school' || amenity === 'university' || amenity === 'college') {
+    return 'Trường học';
+  }
   if (amenity === 'bank' || amenity === 'atm') return 'Ngân hàng';
   if (amenity === 'fuel') return 'Trạm xăng';
   if (amenity === 'parking') return 'Bãi đỗ xe';
-  if (tourism === 'hotel' || tourism === 'hostel' || tourism === 'guest_house' || tourism === 'resort') return 'Khách sạn & Lưu trú';
-  if (tourism === 'attraction' || tourism === 'museum' || tourism === 'viewpoint') return 'Điểm tham quan';
+  if (
+    tourism === 'hotel' ||
+    tourism === 'hostel' ||
+    tourism === 'guest_house' ||
+    tourism === 'resort'
+  ) {
+    return 'Khách sạn';
+  }
+  if (tourism === 'attraction' || tourism === 'museum' || tourism === 'viewpoint') {
+    return 'Điểm tham quan';
+  }
   if (leisure === 'park' || leisure === 'garden') return 'Công viên';
-  if (shop) return 'Cửa hàng & Mua sắm';
-  if (office || building === 'office' || building === 'commercial') return 'Tòa nhà văn phòng';
+  if (shop) return 'Cửa hàng • Mua sắm';
+  if (office || building === 'office' || building === 'commercial') {
+    return 'Tòa nhà văn phòng • Công ty';
+  }
   if (tags.highway === 'bus_stop') return 'Trạm xe buýt';
   if (building && building !== 'yes') return 'Tòa nhà';
   return 'Địa điểm';
+}
+
+function extractOsmContactMeta(tags?: Record<string, string>) {
+  if (!tags) return {};
+  const openingHours = tags.opening_hours?.trim() || undefined;
+  const phone = (tags.phone || tags['contact:phone'] || tags['contact:mobile'])?.trim() || undefined;
+  let website =
+    (tags.website || tags['contact:website'] || tags['contact:facebook'])?.trim() || undefined;
+  if (website && !/^https?:\/\//i.test(website)) {
+    website = `https://${website}`;
+  }
+  return { openingHours, phone, website };
+}
+
+function buildAddressFromOsmTags(tags?: Record<string, string>): string {
+  if (!tags) return '';
+  const houseRoad = [tags['addr:housenumber'], tags['addr:street']].filter(Boolean).join(' ').trim();
+  const rest = [
+    tags['addr:suburb'] || tags['addr:quarter'],
+    tags['addr:district'] || tags['addr:city_district'],
+    tags['addr:city'] || tags['addr:province'],
+  ].filter(Boolean);
+  return normalizeVietnameseAddress([houseRoad, ...rest].filter(Boolean).join(', '));
+}
+
+// Viewport POI cache keyed by ~1km rounded bbox cell
+const viewportPoiCache = new Map<string, PlaceDetailData[]>();
+
+export async function fetchViewportPois(
+  bounds: { south: number; west: number; north: number; east: number },
+  userLocation: GeoPoint,
+  signal?: AbortSignal
+): Promise<PlaceDetailData[]> {
+  const cellKey = `${bounds.south.toFixed(2)},${bounds.west.toFixed(2)},${bounds.north.toFixed(2)},${bounds.east.toFixed(2)}`;
+  const cached = viewportPoiCache.get(cellKey);
+  if (cached) {
+    return cached.map((p) => ({
+      ...p,
+      distanceMeters: Math.round(calculateHaversineKm(userLocation, p.coords) * 1000),
+    }));
+  }
+
+  const s = bounds.south.toFixed(5);
+  const w = bounds.west.toFixed(5);
+  const n = bounds.north.toFixed(5);
+  const e = bounds.east.toFixed(5);
+
+  const ql = `[out:json][timeout:6];(node["name"]["shop"](${s},${w},${n},${e});node["name"]["amenity"](${s},${w},${n},${e});node["name"]["tourism"](${s},${w},${n},${e});node["name"]["office"](${s},${w},${n},${e});node["name"]["healthcare"](${s},${w},${n},${e});way["name"]["amenity"](${s},${w},${n},${e});way["name"]["shop"](${s},${w},${n},${e});way["name"]["building"](${s},${w},${n},${e}););out center 150;`;
+
+  const timeoutCtrl = new AbortController();
+  const tid = window.setTimeout(() => timeoutCtrl.abort(), 6200);
+  const onAbort = () => timeoutCtrl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: `data=${encodeURIComponent(ql)}`,
+      signal: timeoutCtrl.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { elements?: OverpassElement[] };
+
+    const list: PlaceDetailData[] = [];
+    const seen = new Set<string>();
+
+    for (const el of data.elements ?? []) {
+      const name = el.tags?.name?.trim();
+      const lat = el.lat ?? el.center?.lat;
+      const lng = el.lon ?? el.center?.lon;
+      if (!name || lat == null || lng == null) continue;
+
+      const dedupKey = `${name.toLowerCase()}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      const coords: GeoPoint = { lat, lng };
+      const contact = extractOsmContactMeta(el.tags);
+      list.push({
+        id: `poi-${el.type}-${el.id}`,
+        name,
+        category: translateOsmCategory(el.tags),
+        fullAddress: buildAddressFromOsmTags(el.tags),
+        coords,
+        distanceMeters: Math.round(calculateHaversineKm(userLocation, coords) * 1000),
+        openingHours: contact.openingHours,
+        phone: contact.phone,
+        website: contact.website,
+        precision: 'exact_verified',
+      });
+    }
+
+    viewportPoiCache.set(cellKey, list);
+    return list;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(tid);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
@@ -1156,24 +1290,42 @@ export async function inspectMapCoordinate(
       ),
     ]);
 
-    // 1. Find nearest named POI within 30m from Overpass
-    let bestPoi: { name: string; category: string; distMeters: number } | null = null;
+    // 1. Find nearest named POI within 32m from Overpass
+    let bestPoi: {
+      name: string;
+      category: string;
+      coords: GeoPoint;
+      distMeters: number;
+      openingHours?: string;
+      phone?: string;
+      website?: string;
+    } | null = null;
     if (overRes.status === 'fulfilled') {
       for (const el of overRes.value.elements ?? []) {
         const name = el.tags?.name?.trim();
         const lat = el.lat ?? el.center?.lat;
         const lng = el.lon ?? el.center?.lon;
         if (!name || lat == null || lng == null) continue;
-        // Skip pure highway road lines so we prioritize actual buildings/POIs
-        if (el.tags?.highway && el.tags.highway !== 'bus_stop' && !el.tags.amenity && !el.tags.shop && !el.tags.tourism) {
+        if (
+          el.tags?.highway &&
+          el.tags.highway !== 'bus_stop' &&
+          !el.tags.amenity &&
+          !el.tags.shop &&
+          !el.tags.tourism
+        ) {
           continue;
         }
         const d = calculateHaversineKm(coords, { lat, lng }) * 1000;
         if (d <= 32 && (!bestPoi || d < bestPoi.distMeters)) {
+          const contact = extractOsmContactMeta(el.tags);
           bestPoi = {
             name,
-            category: mapOsmTagsToVietnameseCategory(el.tags),
+            category: translateOsmCategory(el.tags),
+            coords: { lat, lng },
             distMeters: d,
+            openingHours: contact.openingHours,
+            phone: contact.phone,
+            website: contact.website,
           };
         }
       }
@@ -1197,11 +1349,14 @@ export async function inspectMapCoordinate(
 
     if (bestPoi) {
       return {
-        coords,
+        coords: bestPoi.coords,
         placeName: bestPoi.name,
         categoryLabel: bestPoi.category,
         fullAddress,
-        distanceFromUserMeters,
+        distanceFromUserMeters: Math.round(calculateHaversineKm(userLocation, bestPoi.coords) * 1000),
+        openingHours: bestPoi.openingHours,
+        phone: bestPoi.phone,
+        website: bestPoi.website,
       };
     }
 

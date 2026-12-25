@@ -291,6 +291,23 @@ export interface MapTapInspectResult {
   categoryLabel: string;
   fullAddress: string;
   distanceFromUserMeters: number;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
+  isLoading?: boolean;
+}
+
+export interface PlaceDetailData {
+  id: string;
+  name: string;
+  category: string;
+  fullAddress: string;
+  coords: GeoPoint;
+  distanceMeters: number;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
+  precision: AddressMatchPrecision;
   isLoading?: boolean;
 }
 
@@ -300,6 +317,9 @@ export interface SearchPlaceResult {
   address: string;
   coords: GeoPoint;
   category?: string;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
   isInterpolated?: boolean;
   precision?: AddressMatchPrecision;
   precisionNote?: string;

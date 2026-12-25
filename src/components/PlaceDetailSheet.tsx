@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
-import { Camera, Check, Copy, KeyRound, MapPin, Navigation, Share2, X } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  Clock,
+  Copy,
+  Globe,
+  KeyRound,
+  MapPin,
+  Navigation,
+  Phone,
+  Share2,
+  X,
+} from 'lucide-react';
 import type { DistanceUnit, GeoPoint, SearchPlaceResult } from '../types/mapo';
 import { calculateHaversineKm, formatDistance } from '../services/mapService';
 import { formatCoordStamp } from '../services/imageProcessor';
@@ -113,6 +125,42 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                   <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
                     {place.address}
                   </p>
+
+                  {/* Rich POI Details (Opening Hours, Phone, Website — only when real data exists) */}
+                  {(place.openingHours || place.phone || place.website) && (
+                    <div className="mt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      {place.openingHours && (
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span className="font-medium truncate">{place.openingHours}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {place.phone && (
+                          <a
+                            href={`tel:${place.phone.replace(/\s+/g, '')}`}
+                            className="inline-flex items-center gap-1 font-bold text-mapo-primary hover:underline"
+                          >
+                            <Phone className="w-3.5 h-3.5 shrink-0" />
+                            <span>{place.phone}</span>
+                          </a>
+                        )}
+                        {place.website && (
+                          <a
+                            href={place.website}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-bold text-mapo-primary hover:underline truncate max-w-[200px]"
+                          >
+                            <Globe className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {place.website.replace(/^https?:\/\/(www\.)?/i, '')}
+                            </span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
               {place.precision === 'street_only' && (

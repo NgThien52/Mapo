@@ -30,6 +30,7 @@ import {
   fetchRoute,
   inspectMapCoordinate,
   resolveGoongPlaceCoords,
+  reverseGeocode,
   routeOptionToRouteData,
 } from './services/mapService';
 import {
@@ -82,6 +83,7 @@ import type {
   MeasureState,
   PhotoCheckIn,
   PhotoComment,
+  PlaceDetailData,
   RoadAlert,
   RouteData,
   RouteOption,
@@ -790,9 +792,50 @@ export const App: React.FC = () => {
       address: inspected.fullAddress,
       coords: inspected.coords,
       category: inspected.categoryLabel,
+      openingHours: inspected.openingHours,
+      phone: inspected.phone,
+      website: inspected.website,
       precision: 'exact_verified',
       isLoading: false,
     });
+  }, []);
+
+  // 0ms Instant POI Selection when tapping a preloaded viewport POI or vector POI
+  const handleSelectPoiInstant = useCallback(async (poi: PlaceDetailData) => {
+    if (isNavigatingRef.current) return;
+
+    const reqId = ++inspectReqIdRef.current;
+    setRoute(null);
+    setRouteOptions([]);
+    setSelectedRouteIndex(0);
+    setNavState(null);
+    setActiveScenicAlert(null);
+
+    const hasAddress = Boolean(poi.fullAddress && poi.fullAddress.trim().length > 4);
+    setSelectedPlace({
+      id: poi.id,
+      name: poi.name,
+      address: hasAddress
+        ? poi.fullAddress
+        : `${poi.coords.lat.toFixed(5)}°N, ${poi.coords.lng.toFixed(5)}°E`,
+      coords: poi.coords,
+      category: poi.category,
+      openingHours: poi.openingHours,
+      phone: poi.phone,
+      website: poi.website,
+      precision: poi.precision,
+      isLoading: false,
+    });
+    setUiFlowStage('viewing_place');
+
+    // Silently enrich administrative ward/district if OSM tags didn't include full address
+    if (!hasAddress) {
+      const addr = await reverseGeocode(poi.coords);
+      if (inspectReqIdRef.current !== reqId) return;
+      setSelectedPlace((prev) =>
+        prev && prev.id === poi.id ? { ...prev, address: addr } : prev
+      );
+    }
   }, []);
 
   // Step 1 of Google Maps flow: Selecting a search result ONLY drops Red Pin & opens PlaceDetailSheet
@@ -1216,6 +1259,7 @@ export const App: React.FC = () => {
         onAddMeasurePoint={handleAddMeasurePoint}
         onSelectRouteIndex={handleSelectRouteIndex}
         onMapTapInspect={handleMapTapInspect}
+        onSelectPoiInstant={handleSelectPoiInstant}
         onUserDragMap={handleUserDragMap}
         onNavCameraFree={() => setIsNavCameraFollowing(false)}
       />
