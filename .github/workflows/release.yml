@@ -18,12 +18,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy-web:
-    name: Build & Deploy Web (GitHub Pages)
+  build-web:
+    name: Build Web (GitHub Pages Artifact)
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +35,10 @@ jobs:
         run: npm install
 
       - name: Build web bundle
-        run: npm run build
+        run: |
+          npm run build
+          ls -la dist
+          test -f dist/index.html
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -46,11 +46,22 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages
           path: dist
 
+  deploy-web:
+    name: Deploy Web (GitHub Pages)
+    needs: build-web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages
 
   build-ota-and-android:
     name: Package OTA Bundle & Build Android APK
