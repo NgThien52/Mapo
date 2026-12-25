@@ -52,6 +52,39 @@ export interface FriendProfile {
   latestPhotoId?: string;
 }
 
+export interface UserIdentity {
+  id: string;
+  friendCode: string;
+  displayName: string;
+  avatarUrl: string;
+  shareLiveLocation: boolean;
+  createdAt: number;
+}
+
+export interface FriendConnection {
+  friendId: string;
+  friendCode: string;
+  displayName: string;
+  avatarUrl: string;
+  statusText: string;
+  batteryLevel?: number;
+  isMoving: boolean;
+  speedKmh: number;
+  coords?: GeoPoint;
+  lastUpdated: number;
+  shareLocationEnabled: boolean;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromCode: string;
+  fromName: string;
+  fromAvatar: string;
+  toCode: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: number;
+}
+
 export interface RouteStep {
   instruction: string;
   distance: number;

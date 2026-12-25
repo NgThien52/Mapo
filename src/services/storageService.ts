@@ -1,4 +1,10 @@
-import type { AppSettings, PhotoCheckIn, PhotoComment } from '../types/mapo';
+import type {
+  AppSettings,
+  FriendConnection,
+  PhotoCheckIn,
+  PhotoComment,
+  UserIdentity,
+} from '../types/mapo';
 
 const DB_NAME = 'mapo_storage_db';
 const DB_VERSION = 1;
@@ -8,6 +14,16 @@ const KEY_SETTINGS = 'mapo_settings_v1';
 const KEY_PHOTOS_FALLBACK = 'mapo_photos_fallback_v1';
 const KEY_COMMENTS = 'mapo_comments_v1';
 const KEY_DISTANCE_KM = 'mapo_total_distance_km_v1';
+const KEY_USER_IDENTITY = 'mapo_user_identity_v1';
+const KEY_REAL_FRIENDS = 'mapo_real_friends_v1';
+
+const LEGACY_MOCK_IDS = new Set([
+  'photo-hcm-1',
+  'photo-hcm-2',
+  'photo-hcm-3',
+  'photo-dalat-1',
+  'photo-vungtau-1',
+]);
 
 const DEFAULT_SETTINGS: AppSettings = {
   themeMode: 'system',
@@ -20,9 +36,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   distanceUnit: 'metric',
   soundEnabled: true,
-  userName: 'Bạn (Mapo Explorer)',
+  userName: 'Mapo Explorer',
   userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
 };
+
+function isLegacyMockPhoto(item: PhotoCheckIn): boolean {
+  return LEGACY_MOCK_IDS.has(item.id) || item.id.startsWith('photo-demo-');
+}
 
 function normalizePhoto(item: PhotoCheckIn): PhotoCheckIn {
   return {
@@ -51,7 +71,6 @@ function openDatabase(): Promise<IDBDatabase> {
 
 function saveFallbackToLocalStorage(photos: PhotoCheckIn[]): void {
   try {
-    // Strip large videoDataUrl blobs from localStorage fallback to prevent QuotaExceededError
     const compact = photos.slice(0, 12).map((p) => ({
       ...p,
       videoDataUrl: p.mediaType === 'video' ? undefined : p.videoDataUrl,
@@ -62,31 +81,37 @@ function saveFallbackToLocalStorage(photos: PhotoCheckIn[]): void {
   }
 }
 
-export async function loadStoredPhotos(): Promise<PhotoCheckIn[] | null> {
+/**
+ * Loads ONLY real user & real-friend check-ins from IndexedDB (filters out any legacy seeded mock entries).
+ */
+export async function loadStoredPhotos(): Promise<PhotoCheckIn[]> {
   try {
     const db = await openDatabase();
-    return await new Promise<PhotoCheckIn[] | null>((resolve, reject) => {
+    const list = await new Promise<PhotoCheckIn[]>((resolve, reject) => {
       const tx = db.transaction(STORE_PHOTOS, 'readonly');
       const store = tx.objectStore(STORE_PHOTOS);
       const req = store.getAll();
       req.onsuccess = () => {
-        const list = ((req.result as PhotoCheckIn[]) ?? []).map(normalizePhoto);
-        if (list.length === 0) {
-          resolve(null);
-        } else {
-          resolve(list.sort((a, b) => b.timestamp - a.timestamp));
-        }
+        resolve(((req.result as PhotoCheckIn[]) ?? []).map(normalizePhoto));
       };
       req.onerror = () => reject(req.error);
     });
+
+    const realOnly = list.filter((p) => !isLegacyMockPhoto(p));
+    if (realOnly.length !== list.length) {
+      await saveAllPhotos(realOnly);
+    }
+    return realOnly.sort((a, b) => b.timestamp - a.timestamp);
   } catch {
     try {
       const raw = localStorage.getItem(KEY_PHOTOS_FALLBACK);
-      if (!raw) return null;
-      const parsed = (JSON.parse(raw) as PhotoCheckIn[]).map(normalizePhoto);
-      return parsed.length > 0 ? parsed : null;
+      if (!raw) return [];
+      const parsed = (JSON.parse(raw) as PhotoCheckIn[])
+        .map(normalizePhoto)
+        .filter((p) => !isLegacyMockPhoto(p));
+      return parsed.sort((a, b) => b.timestamp - a.timestamp);
     } catch {
-      return null;
+      return [];
     }
   }
 }
@@ -122,7 +147,7 @@ export async function upsertPhoto(photo: PhotoCheckIn): Promise<void> {
   } catch {
     try {
       const current = await loadStoredPhotos();
-      const merged = [normalized, ...(current ?? []).filter((p) => p.id !== normalized.id)];
+      const merged = [normalized, ...current.filter((p) => p.id !== normalized.id)];
       saveFallbackToLocalStorage(merged);
     } catch {
       // Ignore
@@ -150,6 +175,54 @@ export async function deleteCheckIn(id: string): Promise<void> {
       const filtered = parsed.filter((p) => p.id !== id);
       localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(filtered));
     }
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadUserIdentity(): UserIdentity | null {
+  try {
+    const raw = localStorage.getItem(KEY_USER_IDENTITY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserIdentity>;
+    if (!parsed.id || !parsed.friendCode) return null;
+    return {
+      id: parsed.id,
+      friendCode: parsed.friendCode,
+      displayName: parsed.displayName || 'Mapo Explorer',
+      avatarUrl:
+        parsed.avatarUrl ||
+        'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
+      shareLiveLocation: parsed.shareLiveLocation ?? true,
+      createdAt: parsed.createdAt ?? Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveUserIdentity(identity: UserIdentity): void {
+  try {
+    localStorage.setItem(KEY_USER_IDENTITY, JSON.stringify(identity));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadRealFriends(): FriendConnection[] {
+  try {
+    const raw = localStorage.getItem(KEY_REAL_FRIENDS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FriendConnection[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRealFriends(friends: FriendConnection[]): void {
+  try {
+    localStorage.setItem(KEY_REAL_FRIENDS, JSON.stringify(friends));
   } catch {
     // Ignore
   }
@@ -213,10 +286,10 @@ export function saveComments(comments: Record<string, PhotoComment[]>): void {
 export function loadTotalDistanceKm(): number {
   try {
     const raw = localStorage.getItem(KEY_DISTANCE_KM);
-    const val = raw ? parseFloat(raw) : 148.6;
-    return Number.isFinite(val) ? val : 148.6;
+    const val = raw ? parseFloat(raw) : 0;
+    return Number.isFinite(val) ? val : 0;
   } catch {
-    return 148.6;
+    return 0;
   }
 }
 

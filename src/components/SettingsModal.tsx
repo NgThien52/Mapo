@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Loader2,
   Monitor,
@@ -9,19 +10,23 @@ import {
   Settings,
   Sparkles,
   Sun,
+  User,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AppSettings, DistanceUnit, ThemeMode } from '../types/mapo';
+import type { AppSettings, DistanceUnit, ThemeMode, UserIdentity } from '../types/mapo';
 import { APP_VERSION, checkOtaUpdateManual } from '../services/otaService';
+import { AVATAR_PRESETS } from '../services/socialSyncService';
 
 interface SettingsModalProps {
   isOpen: boolean;
   settings: AppSettings;
+  userIdentity: UserIdentity;
   isDemoActive: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateIdentity: (patch: Partial<UserIdentity>) => void;
   onToggleDemo: () => void;
 }
 
@@ -34,13 +39,16 @@ const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; icon: React.ReactNode
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   settings,
+  userIdentity,
   isDemoActive,
   onClose,
   onUpdateSettings,
+  onUpdateIdentity,
   onToggleDemo,
 }) => {
   const [isCheckingOta, setIsCheckingOta] = useState(false);
   const [otaMessage, setOtaMessage] = useState<string | null>(null);
+  const avatarFileRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
@@ -55,13 +63,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateIdentity({ avatarUrl: reader.result });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4 animate-fadeIn"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[86dvh] rounded-t-[32px] sm:rounded-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border border-white/60 dark:border-slate-700 flex flex-col animate-slideUp safe-bottom overflow-hidden"
+        className="w-full max-w-md max-h-[88dvh] rounded-t-[32px] sm:rounded-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border border-white/60 dark:border-slate-700 flex flex-col animate-slideUp safe-bottom overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile Drag Handle */}
@@ -80,7 +101,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Cài đặt Mapo
               </h2>
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Giao diện, mô phỏng du lịch & cập nhật OTA
+                Hồ sơ cá nhân, giao diện & cập nhật OTA
               </p>
             </div>
           </div>
@@ -96,6 +117,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Content */}
         <div className="p-5 space-y-5 overflow-y-auto mapo-scroll">
+          {/* Section 0: User Profile (Display Name & Avatar) */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-mapo-primary" />
+              Hồ sơ cá nhân
+            </h3>
+
+            <input
+              ref={avatarFileRef}
+              type="file"
+              accept="image/*"
+              onChange={handleAvatarUpload}
+              className="hidden"
+            />
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => avatarFileRef.current?.click()}
+                title="Đổi ảnh đại diện từ thiết bị"
+                className="relative group shrink-0"
+              >
+                <img
+                  src={userIdentity.avatarUrl}
+                  alt={userIdentity.displayName}
+                  className="w-14 h-14 rounded-2xl object-cover border-2 border-mapo-primary bg-sky-50"
+                />
+                <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-mapo-primary text-white flex items-center justify-center shadow">
+                  <Camera className="w-3 h-3" />
+                </span>
+              </button>
+
+              <div className="flex-1 min-w-0 space-y-1">
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={userIdentity.displayName}
+                  onChange={(e) => onUpdateIdentity({ displayName: e.target.value })}
+                  placeholder="Tên hiển thị của bạn..."
+                  className="w-full h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-mapo-primary"
+                />
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Mã kết bạn: <strong className="text-mapo-primary">{userIdentity.friendCode}</strong>
+                </p>
+              </div>
+            </div>
+
+            {/* Quick Avatar Presets */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {AVATAR_PRESETS.map((preset) => {
+                const active = userIdentity.avatarUrl === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onUpdateIdentity({ avatarUrl: preset })}
+                    className={`w-10 h-10 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
+                      active
+                        ? 'border-mapo-primary scale-105 shadow'
+                        : 'border-transparent opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <img src={preset} alt="Avatar mẫu" className="w-full h-full object-cover" />
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="border-t border-slate-100 dark:border-slate-800" />
+
           {/* Section 1: App & Map Theme */}
           <section className="space-y-2.5">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -146,8 +238,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                     {isDemoActive
-                      ? 'Đang chạy lộ trình mẫu 3D & thông báo trực tiếp'
-                      : 'Tự động dẫn đường 3D, check-in bạn bè & cảnh báo'}
+                      ? 'Đang nạp dữ liệu mẫu & dẫn đường 3D giả lập'
+                      : 'Trải nghiệm thử bạn bè mẫu & hành trình 3D'}
                   </p>
                 </div>
               </div>

@@ -32,19 +32,33 @@ import {
 import {
   deleteCheckIn,
   loadComments,
+  loadRealFriends,
   loadSettings,
   loadStoredPhotos,
   loadTotalDistanceKm,
-  saveAllPhotos,
   saveComments,
+  saveRealFriends,
   saveSettings,
   saveTotalDistanceKm,
   upsertPhoto,
 } from './services/storageService';
+import {
+  addFriendByCode,
+  broadcastMyCheckIn,
+  broadcastMyPresence,
+  clearInviteParamFromUrl,
+  friendConnectionToProfile,
+  getOrCreateUserIdentity,
+  parseInviteCodeFromUrl,
+  removeFriendConnection,
+  subscribeSocialSync,
+  updateUserIdentity,
+} from './services/socialSyncService';
 import { DemoEngine, playSoftAlertChime } from './services/demoEngine';
 import { initOtaUpdater } from './services/otaService';
 import type {
   AppSettings,
+  FriendConnection,
   FriendProfile,
   GeoPoint,
   MapBaseType,
@@ -57,12 +71,14 @@ import type {
   SearchPlaceResult,
   SurfaceContrastMode,
   ToastNotification,
+  UserIdentity,
   UserLocationState,
 } from './types/mapo';
 
 export const App: React.FC = () => {
   const [showSplash, setShowSplash] = useState(true);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [userIdentity, setUserIdentity] = useState<UserIdentity>(() => getOrCreateUserIdentity());
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -72,9 +88,16 @@ export const App: React.FC = () => {
   const [locationState, setLocationState] = useState<UserLocationState>(() => loadCachedLocation());
   const userLocation = locationState.coords;
 
-  const [photos, setPhotos] = useState<PhotoCheckIn[]>(INITIAL_PHOTOS);
-  const [friends] = useState<FriendProfile[]>(INITIAL_FRIENDS);
-  const [roadAlerts, setRoadAlerts] = useState<RoadAlert[]>(INITIAL_ROAD_ALERTS);
+  // STRICTLY SEPARATED REAL DATA (default 100% clean, zero mock data)
+  const [realPhotos, setRealPhotos] = useState<PhotoCheckIn[]>([]);
+  const [realFriends, setRealFriends] = useState<FriendConnection[]>(() => loadRealFriends());
+
+  // STRICTLY ISOLATED DEMO DATA (populated ONLY while Demo Mode is active)
+  const [isDemoActive, setIsDemoActive] = useState(false);
+  const [demoPhotos, setDemoPhotos] = useState<PhotoCheckIn[]>([]);
+  const [demoFriends, setDemoFriends] = useState<FriendProfile[]>([]);
+  const [demoAlerts, setDemoAlerts] = useState<RoadAlert[]>([]);
+
   const [commentsMap, setCommentsMap] = useState<Record<string, PhotoComment[]>>(() =>
     loadComments()
   );
@@ -86,7 +109,6 @@ export const App: React.FC = () => {
   const [activeStepIndex, setActiveStepIndex] = useState(0);
   const [activeAlert, setActiveAlert] = useState<RoadAlert | null>(null);
 
-  const [isDemoActive, setIsDemoActive] = useState(false);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
   // Modals, Sheets & Map Tools state
@@ -96,6 +118,7 @@ export const App: React.FC = () => {
   const [isFriendsOpen, setIsFriendsOpen] = useState(false);
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
   const [selectedPhotoId, setSelectedPhotoId] = useState<string | null>(null);
+  const [prefillInviteCode, setPrefillInviteCode] = useState<string | null>(null);
 
   const [measureState, setMeasureState] = useState<MeasureState>({
     active: false,
@@ -113,13 +136,39 @@ export const App: React.FC = () => {
   const isDemoActiveRef = useRef(isDemoActive);
   const isCenteredRef = useRef(locationState.isCentered);
   const userLocationRef = useRef(userLocation);
+  const userIdentityRef = useRef(userIdentity);
 
   isNavigatingRef.current = isNavigating;
   isDemoActiveRef.current = isDemoActive;
   isCenteredRef.current = locationState.isCentered;
   userLocationRef.current = userLocation;
+  userIdentityRef.current = userIdentity;
 
-  const selectedPhoto = photos.find((p) => p.id === selectedPhotoId) ?? null;
+  // Derived display layers (never mix mock into real IndexedDB storage)
+  const displayedPhotos = useMemo(
+    () => (isDemoActive ? [...demoPhotos, ...realPhotos] : realPhotos),
+    [isDemoActive, demoPhotos, realPhotos]
+  );
+
+  const realFriendProfiles = useMemo(
+    () =>
+      realFriends
+        .map(friendConnectionToProfile)
+        .filter((p): p is FriendProfile => p !== null),
+    [realFriends]
+  );
+
+  const displayedFriendProfiles = useMemo(
+    () => (isDemoActive ? [...demoFriends, ...realFriendProfiles] : realFriendProfiles),
+    [isDemoActive, demoFriends, realFriendProfiles]
+  );
+
+  const displayedAlerts = useMemo(
+    () => (isDemoActive ? demoAlerts : []),
+    [isDemoActive, demoAlerts]
+  );
+
+  const selectedPhoto = displayedPhotos.find((p) => p.id === selectedPhotoId) ?? null;
 
   // Listen to OS prefers-color-scheme changes
   useEffect(() => {
@@ -196,7 +245,7 @@ export const App: React.FC = () => {
     []
   );
 
-  // Initial Boot: OTA Updater + IndexedDB load + Continuous Background GPS Watch
+  // Initial Boot: OTA + Load Real Photos + Detect ?invite=MAPO-XXXX + Background GPS Watch
   useEffect(() => {
     initOtaUpdater();
 
@@ -205,10 +254,16 @@ export const App: React.FC = () => {
 
     (async () => {
       const stored = await loadStoredPhotos();
-      if (mounted && stored && stored.length > 0) {
-        setPhotos(stored);
-      } else {
-        await saveAllPhotos(INITIAL_PHOTOS);
+      if (mounted) {
+        setRealPhotos(stored);
+      }
+
+      const inviteCode = parseInviteCodeFromUrl();
+      if (mounted && inviteCode && inviteCode !== userIdentityRef.current.friendCode) {
+        setPrefillInviteCode(inviteCode);
+        setIsFriendsOpen(true);
+        clearInviteParamFromUrl();
+        pushToast(`Nhận được mã mời ${inviteCode}`, 'Bấm "Kết bạn" để kết nối ngay!', 'info');
       }
     })();
 
@@ -239,6 +294,8 @@ export const App: React.FC = () => {
           };
         });
 
+        broadcastMyPresence(userIdentityRef.current, fix.coords, fix.coords.speed ?? 0);
+
         if (isNavigatingRef.current) {
           setSpeedKmh(fix.coords.speed ?? 0);
         }
@@ -266,7 +323,39 @@ export const App: React.FC = () => {
       stopWatch();
       window.clearTimeout(splashTimer);
     };
-  }, [flyTo]);
+  }, [flyTo, pushToast]);
+
+  // Real-time Social Sync subscription (Firebase Realtime DB if env set + BroadcastChannel fallback)
+  useEffect(() => {
+    const unsubscribe = subscribeSocialSync(
+      userIdentity,
+      (updatedFriend) => {
+        setRealFriends((prev) => {
+          const exists = prev.some((f) => f.friendCode === updatedFriend.friendCode);
+          const next = exists
+            ? prev.map((f) => (f.friendCode === updatedFriend.friendCode ? updatedFriend : f))
+            : [updatedFriend, ...prev];
+          saveRealFriends(next);
+          return next;
+        });
+      },
+      (friendPhoto) => {
+        setRealPhotos((prev) => {
+          if (prev.some((p) => p.id === friendPhoto.id)) return prev;
+          const next = [friendPhoto, ...prev];
+          upsertPhoto(friendPhoto);
+          return next;
+        });
+        pushToast(
+          `${friendPhoto.userName} vừa check-in! 📸`,
+          friendPhoto.locationName,
+          'photo',
+          { photoId: friendPhoto.id, coords: friendPhoto.coords }
+        );
+      }
+    );
+    return unsubscribe;
+  }, [userIdentity, pushToast]);
 
   // Cleanup DemoEngine on unmount
   useEffect(() => {
@@ -274,6 +363,20 @@ export const App: React.FC = () => {
       demoEngineRef.current?.stop();
     };
   }, []);
+
+  const handleStopDemo = useCallback(() => {
+    demoEngineRef.current?.stop();
+    setIsDemoActive(false);
+    setDemoPhotos([]);
+    setDemoFriends([]);
+    setDemoAlerts([]);
+    setIsNavigating(false);
+    setRoute(null);
+    setActiveAlert(null);
+    setSpeedKmh(0);
+    lastNavPointRef.current = null;
+    pushToast('Đã tắt Demo Mode', 'Bản đồ đã trở về 100% dữ liệu thật của bạn.');
+  }, [pushToast]);
 
   // Android Hardware Back Button & Desktop Escape key handler
   useEffect(() => {
@@ -307,11 +410,7 @@ export const App: React.FC = () => {
         return true;
       }
       if (isDemoActive) {
-        demoEngineRef.current?.stop();
-        setIsDemoActive(false);
-        setIsNavigating(false);
-        setRoute(null);
-        setActiveAlert(null);
+        handleStopDemo();
         return true;
       }
       if (isNavigating) {
@@ -359,13 +458,14 @@ export const App: React.FC = () => {
     isDemoActive,
     isNavigating,
     route,
+    handleStopDemo,
   ]);
 
   // Proximity Road Alert Detection during Navigation
   useEffect(() => {
-    if (!isNavigating) return;
+    if (!isNavigating || displayedAlerts.length === 0) return;
 
-    for (const alert of roadAlerts) {
+    for (const alert of displayedAlerts) {
       if (triggeredAlertsRef.current.has(alert.id)) continue;
       const distKm = calculateHaversineKm(userLocation, alert.coords);
       if (distKm <= 0.25) {
@@ -377,11 +477,41 @@ export const App: React.FC = () => {
         break;
       }
     }
-  }, [userLocation, isNavigating, roadAlerts, settings.soundEnabled]);
+  }, [userLocation, isNavigating, displayedAlerts, settings.soundEnabled]);
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const handleUpdateIdentity = useCallback((patch: Partial<UserIdentity>) => {
+    const next = updateUserIdentity(patch);
+    setUserIdentity(next);
+    broadcastMyPresence(next, userLocationRef.current, 0);
+  }, []);
+
+  const handleAddFriendByCode = useCallback(
+    async (code: string) => {
+      const res = await addFriendByCode(userIdentityRef.current, code, realFriends);
+      if (res.ok && res.friend) {
+        setRealFriends((prev) => [res.friend!, ...prev]);
+        pushToast(
+          `Đã kết bạn với ${res.friend.displayName}!`,
+          `Mã: ${res.friend.friendCode}`,
+          'success'
+        );
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [realFriends, pushToast]
+  );
+
+  const handleRemoveFriend = useCallback(
+    (friendId: string) => {
+      setRealFriends((prev) => removeFriendConnection(friendId, prev));
+      pushToast('Đã hủy kết nối bạn bè', undefined, 'info');
+    },
+    [pushToast]
+  );
 
   const handleSelectBaseType = useCallback((mapBaseType: MapBaseType) => {
     setSettings((prev) => ({ ...prev, mapBaseType }));
@@ -449,7 +579,6 @@ export const App: React.FC = () => {
   const handleRecenterGps = useCallback(() => {
     const immediateCoords = userLocationRef.current;
 
-    // Step 1 (0ms): Fly immediately to cached/live blue dot without waiting for GPS chip
     flyTo(immediateCoords, 17, 0, 'fly', 750);
     setLocationState((prev) => ({
       ...prev,
@@ -457,7 +586,6 @@ export const App: React.FC = () => {
       status: 'locating',
     }));
 
-    // Step 2 (Background): Refine GPS signal in parallel; ease gently if drift > 10m
     getFastRefinedPosition().then((fix) => {
       if (!fix) {
         setLocationState((prev) => ({
@@ -475,6 +603,7 @@ export const App: React.FC = () => {
         status: 'locked',
         updatedAt: fix.updatedAt,
       }));
+      broadcastMyPresence(userIdentityRef.current, fix.coords, fix.coords.speed ?? 0);
 
       if (driftMeters > 10 && isCenteredRef.current) {
         flyTo(fix.coords, 17, 0, 'ease', 500);
@@ -489,8 +618,7 @@ export const App: React.FC = () => {
   const handleRouteToDestination = useCallback(
     async (destCoords: GeoPoint, destName: string) => {
       if (isDemoActive) {
-        demoEngineRef.current?.stop();
-        setIsDemoActive(false);
+        handleStopDemo();
       }
       setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
       setIsNavigating(false);
@@ -503,7 +631,7 @@ export const App: React.FC = () => {
       setRoute(newRoute);
       setToast(null);
     },
-    [isDemoActive, pushToast, userLocation]
+    [isDemoActive, handleStopDemo, pushToast, userLocation]
   );
 
   const handleSelectPlace = useCallback(
@@ -529,17 +657,6 @@ export const App: React.FC = () => {
     setActiveStepIndex(0);
   }, []);
 
-  const handleStopDemo = useCallback(() => {
-    demoEngineRef.current?.stop();
-    setIsDemoActive(false);
-    setIsNavigating(false);
-    setRoute(null);
-    setActiveAlert(null);
-    setSpeedKmh(0);
-    lastNavPointRef.current = null;
-    pushToast('Đã tắt Demo Mode', 'Bạn có thể tự do khám phá bản đồ.');
-  }, [pushToast]);
-
   const handleToggleDemo = useCallback(async () => {
     if (isDemoActive) {
       handleStopDemo();
@@ -558,7 +675,12 @@ export const App: React.FC = () => {
     triggeredAlertsRef.current.clear();
     lastNavPointRef.current = null;
 
+    // Load isolated mock data ONLY into Demo layers (never touching IndexedDB)
+    setDemoFriends(INITIAL_FRIENDS);
+    setDemoPhotos(INITIAL_PHOTOS);
+    setDemoAlerts(INITIAL_ROAD_ALERTS);
     setIsDemoActive(true);
+
     pushToast(
       'Đang khởi chạy Demo Mode ✨',
       'Lộ trình mẫu: Nhà thờ Đức Bà → Cầu Ba Son → Thảo Điền',
@@ -580,18 +702,6 @@ export const App: React.FC = () => {
         }));
         setSpeedKmh(spd);
 
-        if (lastNavPointRef.current) {
-          const segKm = calculateHaversineKm(lastNavPointRef.current, pos);
-          if (segKm > 0 && segKm < 1) {
-            setTotalDistanceKm((prev) => {
-              const next = prev + segKm;
-              saveTotalDistanceKm(next);
-              return next;
-            });
-          }
-        }
-        lastNavPointRef.current = pos;
-
         setRoute((currRoute) => {
           if (currRoute && currRoute.steps.length > 0) {
             const idx = Math.min(
@@ -604,8 +714,8 @@ export const App: React.FC = () => {
         });
       },
       onFriendCheckIn: (newPhoto) => {
-        setPhotos((prev) => [newPhoto, ...prev]);
-        upsertPhoto(newPhoto);
+        // Keep demo check-in strictly isolated inside demoPhotos (never saved to IndexedDB)
+        setDemoPhotos((prev) => [newPhoto, ...prev]);
         pushToast(
           `${newPhoto.userName} vừa check-in gần bạn! 📸`,
           `${newPhoto.locationName} — Bấm để xem ngay`,
@@ -614,15 +724,14 @@ export const App: React.FC = () => {
         );
       },
       onAlertTriggered: (alert) => {
-        setRoadAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)]);
+        setDemoAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)]);
         setActiveAlert(alert);
       },
       onCompleted: () => {
-        setIsDemoActive(false);
         setSpeedKmh(0);
         pushToast(
           'Hoàn thành chuyến đi mẫu! 🎉',
-          'Bạn đã đến Thảo Điền, TP. Thủ Đức.',
+          'Bấm "Kết thúc" để tắt Demo Mode và quay lại dữ liệu thật.',
           'success'
         );
       },
@@ -631,8 +740,9 @@ export const App: React.FC = () => {
 
   const handleSavePhoto = useCallback(
     async (newPhoto: PhotoCheckIn) => {
-      setPhotos((prev) => [newPhoto, ...prev]);
+      setRealPhotos((prev) => [newPhoto, ...prev]);
       await upsertPhoto(newPhoto);
+      broadcastMyCheckIn(userIdentityRef.current, newPhoto);
       flyTo(newPhoto.coords, 15.6);
       pushToast(
         newPhoto.mediaType === 'video'
@@ -648,7 +758,8 @@ export const App: React.FC = () => {
 
   const handleDeletePhoto = useCallback(
     async (photoId: string) => {
-      setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setRealPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setDemoPhotos((prev) => prev.filter((p) => p.id !== photoId));
       setSelectedPhotoId((curr) => (curr === photoId ? null : curr));
       await deleteCheckIn(photoId);
       pushToast('Đã xóa kỷ niệm khỏi bản đồ', 'Ghim check-in và dữ liệu đã được gỡ bỏ.', 'info');
@@ -657,35 +768,34 @@ export const App: React.FC = () => {
   );
 
   const handleToggleLike = useCallback((photoId: string) => {
-    setPhotos((prev) => {
-      const updated = prev.map((p) => {
+    const updateList = (list: PhotoCheckIn[], persist: boolean) =>
+      list.map((p) => {
         if (p.id !== photoId) return p;
         const nextLiked = !p.isLiked;
-        return {
+        const updated = {
           ...p,
           isLiked: nextLiked,
           likes: Math.max(0, p.likes + (nextLiked ? 1 : -1)),
         };
+        if (persist) upsertPhoto(updated);
+        return updated;
       });
-      const changed = updated.find((p) => p.id === photoId);
-      if (changed) upsertPhoto(changed);
-      return updated;
-    });
+
+    setRealPhotos((prev) => updateList(prev, true));
+    setDemoPhotos((prev) => updateList(prev, false));
   }, []);
 
   const handleAddReaction = useCallback((photoId: string, emoji: string) => {
-    setPhotos((prev) => {
-      const updated = prev.map((p) => {
+    const updateList = (list: PhotoCheckIn[], persist: boolean) =>
+      list.map((p) => {
         if (p.id !== photoId) return p;
-        return {
-          ...p,
-          reactions: [...p.reactions, emoji],
-        };
+        const updated = { ...p, reactions: [...p.reactions, emoji] };
+        if (persist) upsertPhoto(updated);
+        return updated;
       });
-      const changed = updated.find((p) => p.id === photoId);
-      if (changed) upsertPhoto(changed);
-      return updated;
-    });
+
+    setRealPhotos((prev) => updateList(prev, true));
+    setDemoPhotos((prev) => updateList(prev, false));
   }, []);
 
   const handleAddComment = useCallback(
@@ -693,8 +803,8 @@ export const App: React.FC = () => {
       const newComment: PhotoComment = {
         id: `cmt-${Date.now()}`,
         photoId,
-        authorName: settings.userName,
-        authorAvatar: settings.userAvatar,
+        authorName: userIdentity.displayName,
+        authorAvatar: userIdentity.avatarUrl,
         text,
         timestamp: Date.now(),
       };
@@ -707,7 +817,7 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [settings.userAvatar, settings.userName]
+    [userIdentity.avatarUrl, userIdentity.displayName]
   );
 
   const handleSelectPhotoPin = useCallback(
@@ -743,9 +853,9 @@ export const App: React.FC = () => {
         overlays={settings.overlays}
         measureState={measureState}
         userLocation={userLocation}
-        photos={photos}
-        friends={friends}
-        alerts={roadAlerts}
+        photos={displayedPhotos}
+        friends={displayedFriendProfiles}
+        alerts={displayedAlerts}
         route={route}
         isNavigating={isNavigating}
         cameraTarget={cameraTarget}
@@ -770,7 +880,7 @@ export const App: React.FC = () => {
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
-      {/* Compact Floating Demo Status Pill (when Demo is active outside Navigation HUD) */}
+      {/* Compact Floating Demo Status Pill */}
       {isDemoActive && !isNavigating && (
         <div className="fixed top-[72px] left-1/2 -translate-x-1/2 z-30 animate-fadeIn">
           <button
@@ -820,7 +930,7 @@ export const App: React.FC = () => {
           <div
             onClick={() => {
               if (toast.photoId) {
-                const found = photos.find((p) => p.id === toast.photoId);
+                const found = displayedPhotos.find((p) => p.id === toast.photoId);
                 if (found) handleSelectPhotoPin(found);
                 setToast(null);
               } else if (toast.coords) {
@@ -890,8 +1000,8 @@ export const App: React.FC = () => {
       {/* Bottom Floating Dock + GPS Recenter */}
       <BottomDock
         surfaceContrast={surfaceContrast}
-        friendCount={friends.length}
-        photoCount={photos.length}
+        friendCount={isDemoActive ? demoFriends.length + realFriends.length : realFriends.length}
+        photoCount={displayedPhotos.length}
         gpsStatus={locationState.status}
         isCentered={locationState.isCentered}
         onOpenFriends={() => setIsFriendsOpen(true)}
@@ -912,27 +1022,29 @@ export const App: React.FC = () => {
         onStartMeasure={handleStartMeasure}
       />
 
-      {/* App Settings Modal (Theme, Demo Mode, Distance Unit, OTA) */}
+      {/* App Settings Modal (Profile, Theme, Demo Mode, Distance Unit, OTA) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         settings={settings}
+        userIdentity={userIdentity}
         isDemoActive={isDemoActive}
         onClose={() => setIsSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
+        onUpdateIdentity={handleUpdateIdentity}
         onToggleDemo={handleToggleDemo}
       />
 
-      {/* Locket-style Instant Camera Check-in Modal */}
+      {/* Locket-style Instant Camera & Video Check-in Modal */}
       <CameraCheckInModal
         isOpen={isCameraOpen}
         userLocation={userLocation}
-        userName={settings.userName}
-        userAvatar={settings.userAvatar}
+        userName={userIdentity.displayName}
+        userAvatar={userIdentity.avatarUrl}
         onClose={() => setIsCameraOpen(false)}
         onSavePhoto={handleSavePhoto}
       />
 
-      {/* Photo Story Detail Modal */}
+      {/* Photo & Video Story Detail Modal */}
       <PhotoStoryModal
         photo={selectedPhoto}
         comments={selectedPhoto ? commentsMap[selectedPhoto.id] ?? [] : []}
@@ -944,34 +1056,41 @@ export const App: React.FC = () => {
         onDeletePhoto={handleDeletePhoto}
       />
 
-      {/* Friend Radar Bottom Sheet */}
+      {/* Real Friend Invite Code & Radar Bottom Sheet */}
       <FriendRadarSheet
         isOpen={isFriendsOpen}
-        friends={friends}
+        userIdentity={userIdentity}
+        realFriends={realFriends}
+        demoFriends={demoFriends}
+        isDemoActive={isDemoActive}
+        prefillInviteCode={prefillInviteCode}
         userLocation={userLocation}
         onClose={() => setIsFriendsOpen(false)}
-        onFlyToFriend={(friend) => {
-          flyTo(friend.coords, 15.2);
-          pushToast(`Đang xem vị trí của ${friend.name}`, friend.statusText);
+        onUpdateIdentity={handleUpdateIdentity}
+        onAddFriendByCode={handleAddFriendByCode}
+        onRemoveFriend={handleRemoveFriend}
+        onFlyToCoords={(coords, label) => {
+          flyTo(coords, 15.2);
+          pushToast(`Đang xem vị trí của ${label}`);
         }}
-        onRouteToFriend={(friend) =>
-          handleRouteToDestination(friend.coords, `Vị trí của ${friend.name}`)
-        }
-        onMeetupPing={(friend) =>
+        onRouteToCoords={(coords, label) => handleRouteToDestination(coords, label)}
+        onMeetupPing={(name) =>
           pushToast(
-            `Đã gửi lời mời hẹn gặp tới ${friend.name}! 👋`,
+            `Đã gửi lời mời hẹn gặp tới ${name}! 👋`,
             'Bạn bè sẽ nhận được tọa độ hiện tại của bạn.',
             'success'
           )
         }
+        onStartDemoMode={handleToggleDemo}
+        onNotify={(title, subtitle) => pushToast(title, subtitle, 'success')}
       />
 
       {/* Travel Timeline & Share Card Bottom Sheet */}
       <TravelTimelineSheet
         isOpen={isTimelineOpen}
-        photos={photos}
+        photos={displayedPhotos}
         totalDistanceKm={totalDistanceKm}
-        userName={settings.userName}
+        userName={userIdentity.displayName}
         onClose={() => setIsTimelineOpen(false)}
         onSelectPhoto={handleSelectPhotoPin}
         onDeletePhoto={handleDeletePhoto}
