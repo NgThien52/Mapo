@@ -104,6 +104,10 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          sed -i 's/minSdkVersion = [0-9]\+/minSdkVersion = 23/g' android/variables.gradle
+          sed -i 's/compileSdkVersion = [0-9]\+/compileSdkVersion = 35/g' android/variables.gradle
+          sed -i 's/targetSdkVersion = [0-9]\+/targetSdkVersion = 35/g' android/variables.gradle
+          cat android/variables.gradle
           chmod +x android/gradlew
 
       - name: Build Android APK (Signed Release if Keystore Secrets exist, else Debug)
