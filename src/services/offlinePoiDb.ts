@@ -1,8 +1,10 @@
 import type {
   DailyGoongQuotaState,
+  DataResolutionTier,
   GeoPoint,
   OfflineCachedPlace,
   SearchPlaceResult,
+  WaterfallLookupStats,
 } from '../types/mapo';
 import { buildSeedOfflinePlaces } from '../data/offlineSeedPois';
 
@@ -11,6 +13,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'places';
 const MAX_STORED_PLACES = 5000;
 const QUOTA_STORAGE_KEY = 'mapo_goong_daily_quota_v1';
+const WATERFALL_STATS_KEY = 'mapo_waterfall_stats_v1';
 export const GOONG_DAILY_LIMIT = 1000;
 export const GOONG_SAFE_CUTOFF = 990;
 
@@ -118,6 +121,65 @@ export function incrementSavedByCache(delta = 1): DailyGoongQuotaState {
 
 export function canUseGoongQuota(): boolean {
   return getDailyGoongQuota().callsToday < GOONG_SAFE_CUTOFF;
+}
+
+export function getWaterfallLookupStats(): WaterfallLookupStats {
+  const today = getTodayDateKey();
+  try {
+    const raw = localStorage.getItem(WATERFALL_STATS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WaterfallLookupStats>;
+      if (parsed.dateKey === today) {
+        return {
+          dateKey: today,
+          tier1CacheHits:
+            typeof parsed.tier1CacheHits === 'number' ? parsed.tier1CacheHits : 0,
+          tier2OsmFreeHits:
+            typeof parsed.tier2OsmFreeHits === 'number' ? parsed.tier2OsmFreeHits : 0,
+          tier3GoongCalls:
+            typeof parsed.tier3GoongCalls === 'number' ? parsed.tier3GoongCalls : 0,
+        };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  const fresh: WaterfallLookupStats = {
+    dateKey: today,
+    tier1CacheHits: 0,
+    tier2OsmFreeHits: 0,
+    tier3GoongCalls: 0,
+  };
+  try {
+    localStorage.setItem(WATERFALL_STATS_KEY, JSON.stringify(fresh));
+  } catch {
+    // Ignore
+  }
+  return fresh;
+}
+
+export function recordWaterfallTierHit(tier: DataResolutionTier): WaterfallLookupStats {
+  const current = getWaterfallLookupStats();
+  const next: WaterfallLookupStats = {
+    ...current,
+    tier1CacheHits:
+      current.tier1CacheHits + (tier === 'tier1_offline_cache' ? 1 : 0),
+    tier2OsmFreeHits:
+      current.tier2OsmFreeHits + (tier === 'tier2_osm_free' ? 1 : 0),
+    tier3GoongCalls:
+      current.tier3GoongCalls + (tier === 'tier3_goong_precision' ? 1 : 0),
+  };
+  try {
+    localStorage.setItem(WATERFALL_STATS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore
+  }
+  if (tier === 'tier1_offline_cache' || tier === 'tier2_osm_free') {
+    incrementSavedByCache(1);
+  } else {
+    notifyQuotaListeners(getDailyGoongQuota());
+  }
+  return next;
 }
 
 function haversineMeters(a: GeoPoint, b: GeoPoint): number {
@@ -347,6 +409,7 @@ function toSearchPlaceResult(p: OfflineCachedPlace): SearchPlaceResult {
     precision: 'exact_verified',
     isOfflineCache: true,
     offlineSource: p.source,
+    resolutionTier: 'tier1_offline_cache',
   };
 }
 

@@ -111,6 +111,21 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                         {place.category}
                       </span>
                     )}
+                    {place.resolutionTier === 'tier1_offline_cache' && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                        Offline
+                      </span>
+                    )}
+                    {place.resolutionTier === 'tier2_osm_free' && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 text-[10px] font-extrabold">
+                        OSM
+                      </span>
+                    )}
+                    {place.resolutionTier === 'tier3_goong_precision' && (
+                      <span className="px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300 text-[10px] font-extrabold">
+                        Goong
+                      </span>
+                    )}
                     {place.precision === 'interpolated_anchored' && (
                       <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-mapo-primary text-[11px] font-bold">
                         {place.precisionNote || 'Nội suy giữa 2 mốc thật'}

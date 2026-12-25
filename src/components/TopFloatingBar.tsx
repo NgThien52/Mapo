@@ -171,7 +171,16 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
       setResults(places);
       setSubmittedQuery(trimmed);
       setIsSearching(false);
-      setIsDropdownOpen(true);
+
+      if (places.length > 0) {
+        // Auto-select #1 best result immediately (drop Red Pin + flyTo + open PlaceDetailSheet)
+        setRecentPlaces(saveRecentSearch(places[0]));
+        onSelectPlace(places[0]);
+        // Keep dropdown open only if there are secondary alternatives (#2, #3...) to switch to
+        setIsDropdownOpen(places.length > 1);
+      } else {
+        setIsDropdownOpen(true);
+      }
     }
   };
 
@@ -433,9 +442,9 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
                           isDarkSurface ? 'text-slate-400' : 'text-slate-500'
                         }`}
                       >
-                        {geocoding.provider === 'goong' && geocoding.goongApiKey.trim()
-                          ? 'Chỉ tốn 1 lượt Goong API (hoặc 0 lượt nếu đã lưu đệm)'
-                          : 'Tra cứu địa chỉ & số nhà toàn quốc miễn phí'}
+                        {geocoding.goongApiKey.trim()
+                          ? 'Thác nước: Offline → OSM miễn phí → chỉ gọi 1 lượt Goong nếu cần'
+                          : 'Tra cứu địa chỉ & số nhà toàn quốc miễn phí (Offline → OSM)'}
                       </p>
                     </div>
                   </button>

@@ -29,7 +29,7 @@ import {
   findExactCachedSearchResults,
   findNearbyOfflinePlace,
   incrementGoongCalls,
-  incrementSavedByCache,
+  recordWaterfallTierHit,
   searchOfflinePlaces,
   upsertOfflinePlace,
   upsertOfflinePlaces,
@@ -598,44 +598,78 @@ interface NominatimItem {
   };
 }
 
-interface GoongPrediction {
-  place_id: string;
-  description: string;
-  structured_formatting?: {
-    main_text?: string;
-    secondary_text?: string;
-  };
-}
-
-async function fetchGoongAutocomplete(
-  query: string,
-  near: GeoPoint,
+/**
+ * Tier 3 Last-Resort: Single-call Goong Forward Geocode V2.
+ * Returns exact lat/lng + formatted_address in 1 request (saves 50% vs AutoComplete + Detail),
+ * then immediately caches into IndexedDB so future lookups cost 0 API calls.
+ */
+async function fetchGoongForwardGeocodeV2(
+  addressQuery: string,
   apiKey: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  rawKeywords?: string
 ): Promise<SearchPlaceResult[] | null> {
-  if (!canUseGoongQuota()) return null;
+  if (!apiKey.trim() || !canUseGoongQuota()) return null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
   try {
     incrementGoongCalls(1);
-    const url = `https://rsapi.goong.io/Place/AutoComplete?api_key=${encodeURIComponent(
-      apiKey
-    )}&input=${encodeURIComponent(query)}&location=${near.lat},${near.lng}&limit=8`;
+    recordWaterfallTierHit('tier3_goong_precision');
+    const url = `https://rsapi.goong.io/geocode?address=${encodeURIComponent(
+      addressQuery
+    )}&api_key=${encodeURIComponent(apiKey.trim())}`;
     const res = await fetch(url, { signal });
     if (res.status === 429 || !res.ok) return null;
-    const data = (await res.json()) as { predictions?: GoongPrediction[]; status?: string };
-    if (!data.predictions || data.predictions.length === 0) return null;
+    const data = (await res.json()) as {
+      results?: Array<{
+        place_id?: string;
+        name?: string;
+        formatted_address?: string;
+        geometry?: { location?: { lat: number; lng: number } };
+      }>;
+    };
+    const rawList = data.results ?? [];
+    if (rawList.length === 0) return null;
 
-    return data.predictions.map((p) => ({
-      id: `goong-${p.place_id}`,
-      name: p.structured_formatting?.main_text || p.description.split(',')[0],
-      address: normalizeVietnameseAddress(
-        p.structured_formatting?.secondary_text || p.description
-      ),
-      coords: { ...near },
-      goongPlaceId: p.place_id,
-      precision: 'exact_verified',
-    }));
+    const mapped: SearchPlaceResult[] = [];
+    for (let i = 0; i < Math.min(rawList.length, 5); i++) {
+      const item = rawList[i];
+      const loc = item.geometry?.location;
+      if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng)) continue;
+      const fullAddress = normalizeVietnameseAddress(
+        item.formatted_address || addressQuery
+      );
+      const name =
+        item.name?.trim() ||
+        fullAddress.split(',')[0]?.trim() ||
+        rawKeywords ||
+        addressQuery;
+      mapped.push({
+        id: `goong-geo-${item.place_id || `${loc.lat.toFixed(5)}-${loc.lng.toFixed(5)}`}`,
+        name,
+        address: fullAddress,
+        coords: { lat: loc.lat, lng: loc.lng },
+        precision: 'exact_verified',
+        precisionNote: 'Định vị chính xác từ Goong Geocode V2',
+        resolutionTier: 'tier3_goong_precision',
+      });
+    }
+
+    if (mapped.length > 0) {
+      void upsertOfflinePlaces(
+        mapped.map((m) => ({
+          id: m.id,
+          name: m.name,
+          category: 'Địa điểm Goong',
+          fullAddress: m.address,
+          coords: m.coords,
+          source: 'goong_cached' as const,
+          extraKeywords: `${rawKeywords ?? ''} ${addressQuery}`.trim(),
+        }))
+      );
+    }
+
+    return mapped;
   } catch {
     return null;
   }
@@ -651,6 +685,7 @@ export async function resolveGoongPlaceCoords(
 
   try {
     incrementGoongCalls(1);
+    recordWaterfallTierHit('tier3_goong_precision');
     const url = `https://rsapi.goong.io/Place/Detail?place_id=${encodeURIComponent(
       place.goongPlaceId
     )}&api_key=${encodeURIComponent(apiKey.trim())}`;
@@ -671,8 +706,8 @@ export async function resolveGoongPlaceCoords(
         address: normalizeVietnameseAddress(data.result?.formatted_address || place.address),
         coords: { lat: loc.lat, lng: loc.lng },
         goongPlaceId: undefined,
+        resolutionTier: 'tier3_goong_precision',
       };
-      // Persist to IndexedDB offline cache so future searches & taps cost 0 API calls
       void upsertOfflinePlace({
         id: resolved.id,
         name: resolved.name,
@@ -702,6 +737,7 @@ async function fetchGoongReverseGeocode(
 
   try {
     incrementGoongCalls(1);
+    recordWaterfallTierHit('tier3_goong_precision');
     const url = `https://rsapi.goong.io/Geocode?latlng=${coords.lat.toFixed(6)},${coords.lng.toFixed(
       6
     )}&api_key=${encodeURIComponent(apiKey.trim())}`;
@@ -937,10 +973,12 @@ export function interpolateBetweenRealAnchors(
 }
 
 /**
- * 3-Tier Nationwide Real-Anchored Vietnamese Geocoding:
- * - Detects target province/city anywhere in Vietnam (63 provinces + major cities) and shifts
- *   search anchor, Overpass bbox, and Photon bias to that target region automatically.
- * - Never appends user's local city onto remote province results.
+ * 3-Tier Waterfall Geocoding (Free Tools First -> Goong API Last Resort):
+ * - Tier 1 (0ms, 0 API): Local IndexedDB Offline Cache & Seed POIs.
+ * - Tier 2 (Free Unlimited): OSM Overpass house-number anchors + Nominatim + Photon (63 provinces).
+ * - Tier 3 (Last Resort — 1 single request): Goong Forward Geocode V2 ONLY when Tier 1 & 2 cannot
+ *   produce a precise match (e.g., missing house number -> street_only or empty results) AND user
+ *   configured a Goong API key. Auto-caches result into IndexedDB for 0-call reuse.
  */
 export async function searchPlaces(
   query: string,
@@ -952,15 +990,15 @@ export async function searchPlaces(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  // Instant Offline Mode (0ms, 0 API calls) — used while typing
+  // Typing Mode: Tier 1 Offline Instant only (0ms, 0 API calls)
   if (triggerMode === 'offline_instant') {
     return searchOfflinePlaces(trimmed, near, 8);
   }
 
-  // Explicit Submit Mode: check exact IndexedDB cache first (0 API calls)
+  // Tier 1: Exact match in IndexedDB Offline Cache (0ms, 0 Goong calls)
   const exactCached = findExactCachedSearchResults(trimmed, near);
   if (exactCached.length > 0) {
-    incrementSavedByCache(1);
+    recordWaterfallTierHit('tier1_offline_cache');
     return exactCached;
   }
 
@@ -969,25 +1007,9 @@ export async function searchPlaces(
     return searchOfflinePlaces(trimmed, near, 10);
   }
 
+  // Tier 2: FREE Nationwide OSM Overpass + Nominatim + Photon (ALWAYS RUNS BEFORE GOONG)
   const { region: detectedRegion, strippedQuery } = detectTargetRegionInQuery(trimmed, near);
   const searchAnchor = detectedRegion ? detectedRegion.center : near;
-
-  // Tier 1: Optional Goong Maps Autocomplete (ONLY on explicit submit + under daily quota)
-  if (
-    geocoding?.provider === 'goong' &&
-    geocoding.goongApiKey.trim() &&
-    canUseGoongQuota()
-  ) {
-    const goongResults = await fetchGoongAutocomplete(
-      trimmed,
-      searchAnchor,
-      geocoding.goongApiKey.trim(),
-      signal
-    );
-    if (goongResults && goongResults.length > 0) {
-      return goongResults;
-    }
-  }
 
   const parsed = parseVietnameseAddressQuery(detectedRegion ? strippedQuery : trimmed);
   const regionSuffix = detectedRegion ? detectedRegion.canonicalCityName : '';
@@ -1183,31 +1205,69 @@ export async function searchPlaces(
           calculateHaversineKm(searchAnchor, b.coords)
       );
 
-    const finalResults = [...pinnedTop, ...rest].slice(0, 10);
+    const tier2Results: SearchPlaceResult[] = [...pinnedTop, ...rest].slice(0, 10).map((r) => ({
+      ...r,
+      resolutionTier: 'tier2_osm_free',
+    }));
 
-    // Auto-learn: persist top verified results to IndexedDB offline cache
-    const toCache = finalResults
-      .filter((r) => !r.goongPlaceId && r.precision !== 'street_only')
-      .slice(0, 4)
-      .map((r) => ({
-        id: r.id,
-        name: r.name,
-        category: r.category || 'Địa điểm',
-        fullAddress: r.address,
-        coords: r.coords,
-        source: 'osm_cached' as const,
-        extraKeywords: trimmed,
-      }));
-    if (toCache.length > 0) {
-      void upsertOfflinePlaces(toCache);
+    // Evaluate Tier 2 quality: did FREE OSM produce a precise enough match?
+    const hasPreciseTier2Match = parsed.houseNumber
+      ? tier2Results.some(
+          (r) => r.precision === 'exact_verified' || r.precision === 'interpolated_anchored'
+        )
+      : tier2Results.length > 0;
+
+    if (hasPreciseTier2Match) {
+      // STOP AT TIER 2 (0 Goong calls!) and auto-cache top results into IndexedDB
+      recordWaterfallTierHit('tier2_osm_free');
+      const toCache = tier2Results
+        .filter((r) => r.precision !== 'street_only')
+        .slice(0, 4)
+        .map((r) => ({
+          id: r.id,
+          name: r.name,
+          category: r.category || 'Địa điểm',
+          fullAddress: r.address,
+          coords: r.coords,
+          source: 'osm_cached' as const,
+          extraKeywords: trimmed,
+        }));
+      if (toCache.length > 0) {
+        void upsertOfflinePlaces(toCache);
+      }
+      return tier2Results;
     }
 
-    return finalResults;
+    // Tier 3 (LAST RESORT): Goong Forward Geocode V2 (1 single request!)
+    // Only fires when Tier 1 & Tier 2 failed to find an exact/anchored match AND key is configured
+    const goongKey = geocoding?.goongApiKey?.trim() || '';
+    if (goongKey && canUseGoongQuota()) {
+      const fullQueryWithRegion = detectedRegion
+        ? `${strippedQuery}, ${detectedRegion.canonicalCityName}, Việt Nam`
+        : `${trimmed}, Việt Nam`;
+      const goongResults = await fetchGoongForwardGeocodeV2(
+        fullQueryWithRegion,
+        goongKey,
+        signal,
+        trimmed
+      );
+      if (goongResults && goongResults.length > 0) {
+        // Put Goong's precise result #1 at the top, keep secondary OSM options below
+        return [...goongResults, ...tier2Results].slice(0, 10);
+      }
+    }
+
+    if (tier2Results.length > 0) {
+      recordWaterfallTierHit('tier2_osm_free');
+    }
+    return tier2Results;
   } catch (err) {
     if ((err as Error).name === 'AbortError') return [];
     return searchOfflinePlaces(trimmed, near, 8);
   }
 }
+
+export const searchPlacesWaterfall = searchPlaces;
 
 export function translateOsmCategory(tags?: Record<string, string>): string {
   if (!tags) return 'Vị trí đã ghim';
@@ -1411,11 +1471,12 @@ export async function fetchViewportPois(
 }
 
 /**
- * Tap-to-Inspect Place:
- * 1. Checks IndexedDB Offline POI Cache within 30m first (0ms, 0 API calls).
- * 2. If Goong API is configured & within daily quota, calls 1 Goong Reverse Geocode & caches it.
- * 3. Otherwise queries Overpass around:45m for ALL named OSM nodes/ways + Nominatim Reverse zoom=18
- *    in parallel, then caches any discovered named POI into IndexedDB.
+ * Waterfall Tap-to-Inspect Place (Free Tools First -> Goong Last Resort):
+ * - Tier 1 (0ms, 0 API): Checks IndexedDB Offline POI Cache within 30m.
+ * - Tier 2 (Free Unlimited): Overpass around:40m for ALL named OSM nodes/ways + Nominatim Reverse.
+ *   If a named POI is found -> STOP AT TIER 2, cache in IndexedDB, 0 Goong calls.
+ * - Tier 3 (Last Resort — 1 call): ONLY if Tier 2 found NO named POI (generic street/ward only)
+ *   AND user configured Goong API Key -> calls Goong Reverse Geocode V2 & caches in IndexedDB.
  */
 export async function inspectMapCoordinate(
   coords: GeoPoint,
@@ -1424,10 +1485,10 @@ export async function inspectMapCoordinate(
 ): Promise<MapTapInspectResult> {
   const distanceFromUserMeters = Math.round(calculateHaversineKm(userLocation, coords) * 1000);
 
-  // Step 0: Check local IndexedDB offline cache within 30m (0ms, 0 API calls!)
+  // Tier 1: Check local IndexedDB offline cache within 30m (0ms, 0 API calls!)
   const offlineHit = findNearbyOfflinePlace(coords.lat, coords.lng, 30);
   if (offlineHit) {
-    incrementSavedByCache(1);
+    recordWaterfallTierHit('tier1_offline_cache');
     return {
       coords: offlineHit.coords,
       placeName: offlineHit.name,
@@ -1441,6 +1502,7 @@ export async function inspectMapCoordinate(
       openingHours: offlineHit.openingHours,
       phone: offlineHit.phone,
       website: offlineHit.website,
+      resolutionTier: 'tier1_offline_cache',
     };
   }
 
@@ -1452,30 +1514,12 @@ export async function inspectMapCoordinate(
       categoryLabel: 'Tọa độ GPS Offline',
       fullAddress: `${coords.lat.toFixed(5)}°N, ${coords.lng.toFixed(5)}°E`,
       distanceFromUserMeters,
+      resolutionTier: 'tier1_offline_cache',
     };
   }
 
-  // Step 1: Optional Goong Reverse Geocode (1 call, auto-cached to IndexedDB)
-  if (
-    geocoding?.provider === 'goong' &&
-    geocoding.goongApiKey.trim() &&
-    canUseGoongQuota()
-  ) {
-    const goongRev = await fetchGoongReverseGeocode(coords, geocoding.goongApiKey.trim());
-    if (goongRev) {
-      return {
-        coords: goongRev.coords,
-        placeName: goongRev.placeName,
-        categoryLabel: 'Địa điểm Goong',
-        fullAddress: goongRev.fullAddress,
-        distanceFromUserMeters: Math.round(
-          calculateHaversineKm(userLocation, goongRev.coords) * 1000
-        ),
-      };
-    }
-  }
-
-  const overpassQl = `[out:json][timeout:5];(node["name"][!"highway"][!"boundary"](around:45,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)});way["name"][!"highway"][!"boundary"](around:45,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}););out center 15;`;
+  // Tier 2: FREE Overpass around:40m + Nominatim Reverse (ALWAYS RUNS BEFORE GOONG)
+  const overpassQl = `[out:json][timeout:5];(node["name"][!"highway"][!"boundary"](around:40,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)});way["name"][!"highway"][!"boundary"](around:40,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}););out center 15;`;
   const nomReverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&zoom=18&addressdetails=1&accept-language=vi`;
 
   const overCtrl = new AbortController();
@@ -1514,7 +1558,7 @@ export async function inspectMapCoordinate(
       ),
     ]);
 
-    // 1. Find nearest named POI within 45m from Overpass
+    // 1. Find nearest named POI within 40m from Overpass
     let bestPoi: {
       name: string;
       category: string;
@@ -1533,7 +1577,7 @@ export async function inspectMapCoordinate(
         const lng = el.lon ?? el.center?.lon;
         if (!name || lat == null || lng == null) continue;
         const d = calculateHaversineKm(coords, { lat, lng }) * 1000;
-        if (d <= 45 && (!bestPoi || d < bestPoi.distMeters)) {
+        if (d <= 40 && (!bestPoi || d < bestPoi.distMeters)) {
           const contact = extractOsmContactMeta(el.tags);
           const poiHouseRoad = [el.tags?.['addr:housenumber'], el.tags?.['addr:street']]
             .filter(Boolean)
@@ -1571,11 +1615,12 @@ export async function inspectMapCoordinate(
     );
 
     if (bestPoi) {
+      // STOP AT TIER 2 (0 Goong calls!) — found named POI on OSM
       const mergedAddress = bestPoi.poiHouseRoad
         ? normalizeVietnameseAddress([bestPoi.poiHouseRoad, ...adminParts].filter(Boolean).join(', '))
         : bestPoi.poiFullAddress || fullAddress;
 
-      // Auto-learn: save discovered named POI into IndexedDB for future 0ms offline taps
+      recordWaterfallTierHit('tier2_osm_free');
       void upsertOfflinePlace({
         id: `osm-tap-${bestPoi.coords.lat.toFixed(5)}-${bestPoi.coords.lng.toFixed(5)}`,
         name: bestPoi.name,
@@ -1597,9 +1642,29 @@ export async function inspectMapCoordinate(
         openingHours: bestPoi.openingHours,
         phone: bestPoi.phone,
         website: bestPoi.website,
+        resolutionTier: 'tier2_osm_free',
       };
     }
 
+    // Tier 3 (LAST RESORT): No named POI found in OSM -> call Goong Reverse Geocode V2 if key exists
+    const goongKey = geocoding?.goongApiKey?.trim() || '';
+    if (goongKey && canUseGoongQuota()) {
+      const goongRev = await fetchGoongReverseGeocode(coords, goongKey);
+      if (goongRev) {
+        return {
+          coords: goongRev.coords,
+          placeName: goongRev.placeName,
+          categoryLabel: 'Địa điểm Goong',
+          fullAddress: goongRev.fullAddress,
+          distanceFromUserMeters: Math.round(
+            calculateHaversineKm(userLocation, goongRev.coords) * 1000
+          ),
+          resolutionTier: 'tier3_goong_precision',
+        };
+      }
+    }
+
+    recordWaterfallTierHit('tier2_osm_free');
     const fallbackName =
       addr?.tourism ||
       addr?.amenity ||
@@ -1615,6 +1680,7 @@ export async function inspectMapCoordinate(
       categoryLabel: houseRoad ? 'Địa chỉ đường phố' : 'Vị trí đã ghim',
       fullAddress,
       distanceFromUserMeters,
+      resolutionTier: 'tier2_osm_free',
     };
   } catch {
     return {
@@ -1623,11 +1689,14 @@ export async function inspectMapCoordinate(
       categoryLabel: 'Tọa độ GPS',
       fullAddress: `${coords.lat.toFixed(5)}°N, ${coords.lng.toFixed(5)}°E`,
       distanceFromUserMeters,
+      resolutionTier: 'tier2_osm_free',
     };
   } finally {
     window.clearTimeout(overTimeout);
   }
 }
+
+export const inspectCoordinateWaterfall = inspectMapCoordinate;
 
 export const searchPlacesVN = searchPlaces;
 

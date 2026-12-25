@@ -294,6 +294,7 @@ export interface MapTapInspectResult {
   openingHours?: string;
   phone?: string;
   website?: string;
+  resolutionTier?: DataResolutionTier;
   isLoading?: boolean;
 }
 
@@ -308,6 +309,7 @@ export interface PlaceDetailData {
   phone?: string;
   website?: string;
   precision: AddressMatchPrecision;
+  resolutionTier?: DataResolutionTier;
   isLoading?: boolean;
 }
 
@@ -331,6 +333,20 @@ export interface DailyGoongQuotaState {
   savedByCacheCount: number;
 }
 
+export type DataResolutionTier =
+  | 'tier1_offline_cache'
+  | 'tier2_osm_free'
+  | 'tier3_goong_precision';
+
+export type WaterfallSourceTag = 'offline_cache' | 'osm_free' | 'goong_fallback';
+
+export interface WaterfallLookupStats {
+  dateKey: string;
+  tier1CacheHits: number;
+  tier2OsmFreeHits: number;
+  tier3GoongCalls: number;
+}
+
 export type SearchTriggerMode = 'offline_instant' | 'explicit_submit';
 
 export interface SearchPlaceResult {
@@ -350,6 +366,7 @@ export interface SearchPlaceResult {
   isLoading?: boolean;
   isOfflineCache?: boolean;
   offlineSource?: 'seed_offline' | 'goong_cached' | 'osm_cached';
+  resolutionTier?: DataResolutionTier;
 }
 
 export interface PhotoComment {

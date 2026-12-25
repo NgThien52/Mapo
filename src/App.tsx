@@ -806,6 +806,7 @@ export const App: React.FC = () => {
       phone: inspected.phone,
       website: inspected.website,
       precision: 'exact_verified',
+      resolutionTier: inspected.resolutionTier,
       isLoading: false,
     });
   }, [settings.geocoding]);
@@ -834,6 +835,7 @@ export const App: React.FC = () => {
       phone: poi.phone,
       website: poi.website,
       precision: poi.precision,
+      resolutionTier: poi.resolutionTier || 'tier2_osm_free',
       isLoading: false,
     });
     setUiFlowStage('viewing_place');

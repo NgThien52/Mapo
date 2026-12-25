@@ -30,7 +30,7 @@ import {
   tuneMapStyleLayers,
 } from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
-import { findNearbyOfflinePlace, incrementSavedByCache } from '../services/offlinePoiDb';
+import { findNearbyOfflinePlace, recordWaterfallTierHit } from '../services/offlinePoiDb';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
 
 export interface CameraTarget {
@@ -657,7 +657,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       // 2b. Check local IndexedDB Offline POI Cache within 30m (0ms, 0 API calls!)
       const offlineCachedPoi = findNearbyOfflinePlace(tapCoords.lat, tapCoords.lng, 30);
       if (offlineCachedPoi) {
-        incrementSavedByCache(1);
+        recordWaterfallTierHit('tier1_offline_cache');
         onSelectPoiInstantRef.current?.({
           id: offlineCachedPoi.id,
           name: offlineCachedPoi.name,
@@ -671,6 +671,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           phone: offlineCachedPoi.phone,
           website: offlineCachedPoi.website,
           precision: 'exact_verified',
+          resolutionTier: 'tier1_offline_cache',
         });
         return;
       }

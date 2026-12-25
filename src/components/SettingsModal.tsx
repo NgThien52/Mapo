@@ -26,6 +26,7 @@ import type {
   ThemeMode,
   UiTextScaleMode,
   UserIdentity,
+  WaterfallLookupStats,
 } from '../types/mapo';
 import { APP_VERSION, checkOtaUpdateManual } from '../services/otaService';
 import { AVATAR_PRESETS } from '../services/socialSyncService';
@@ -33,6 +34,7 @@ import {
   clearOfflineCachedPlaces,
   getDailyGoongQuota,
   getOfflineCacheStats,
+  getWaterfallLookupStats,
   GOONG_DAILY_LIMIT,
   subscribeGoongQuota,
 } from '../services/offlinePoiDb';
@@ -67,6 +69,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isCheckingOta, setIsCheckingOta] = useState(false);
   const [otaMessage, setOtaMessage] = useState<string | null>(null);
   const [quotaState, setQuotaState] = useState<DailyGoongQuotaState>(() => getDailyGoongQuota());
+  const [waterfallStats, setWaterfallStats] = useState<WaterfallLookupStats>(() =>
+    getWaterfallLookupStats()
+  );
   const [cacheStats, setCacheStats] = useState(() => getOfflineCacheStats());
   const [cacheClearedMsg, setCacheClearedMsg] = useState<string | null>(null);
   const avatarFileRef = useRef<HTMLInputElement | null>(null);
@@ -74,10 +79,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setQuotaState(getDailyGoongQuota());
+    setWaterfallStats(getWaterfallLookupStats());
     setCacheStats(getOfflineCacheStats());
     setCacheClearedMsg(null);
     return subscribeGoongQuota((next) => {
       setQuotaState(next);
+      setWaterfallStats(getWaterfallLookupStats());
       setCacheStats(getOfflineCacheStats());
     });
   }, [isOpen]);
@@ -445,10 +452,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{ width: `${quotaPercent}%` }}
                   />
                 </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1">
+                  <div className="px-2 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-center">
+                    <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                      Offline (T1)
+                    </p>
+                    <p className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200">
+                      {waterfallStats.tier1CacheHits}
+                    </p>
+                  </div>
+                  <div className="px-2 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-center">
+                    <p className="text-[10px] font-bold text-sky-700 dark:text-sky-400">
+                      OSM Free (T2)
+                    </p>
+                    <p className="text-xs font-extrabold text-sky-800 dark:text-sky-200">
+                      {waterfallStats.tier2OsmFreeHits}
+                    </p>
+                  </div>
+                  <div className="px-2 py-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 text-center">
+                    <p className="text-[10px] font-bold text-violet-700 dark:text-violet-400">
+                      Goong (T3)
+                    </p>
+                    <p className="text-xs font-extrabold text-violet-800 dark:text-violet-200">
+                      {waterfallStats.tier3GoongCalls}
+                    </p>
+                  </div>
+                </div>
                 <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
                   <span className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
                     <Database className="w-3.5 h-3.5" />
-                    Tiết kiệm: {quotaState.savedByCacheCount} lượt nhờ Offline Cache
+                    Tiết kiệm: {waterfallStats.tier1CacheHits + waterfallStats.tier2OsmFreeHits} lượt miễn phí
                   </span>
                   <span className="font-medium text-slate-500 dark:text-slate-400">
                     {cacheStats.totalCount} địa điểm
