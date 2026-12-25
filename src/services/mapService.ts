@@ -7,6 +7,7 @@ import type {
   GeocodingSettings,
   GeoPoint,
   HighDpiTileConfig,
+  HouseNumberAnchor,
   MapBaseType,
   MapColorPaletteConfig,
   MapLabelScaleConfig,
@@ -615,6 +616,7 @@ async function fetchGoongAutocomplete(
       ),
       coords: { ...near },
       goongPlaceId: p.place_id,
+      precision: 'exact_verified',
     }));
   } catch {
     return null;
@@ -654,40 +656,200 @@ export async function resolveGoongPlaceCoords(
   return place;
 }
 
-function interpolateHouseCoordInBbox(
-  baseCoord: GeoPoint,
-  bbox: [string, string, string, string] | undefined,
-  houseNumber: string
-): GeoPoint {
-  if (!bbox) return baseCoord;
-  const minLat = parseFloat(bbox[0]);
-  const maxLat = parseFloat(bbox[1]);
-  const minLng = parseFloat(bbox[2]);
-  const maxLng = parseFloat(bbox[3]);
-  if (
-    !Number.isFinite(minLat) ||
-    !Number.isFinite(maxLat) ||
-    !Number.isFinite(minLng) ||
-    !Number.isFinite(maxLng)
-  ) {
-    return baseCoord;
-  }
+// In-memory cache for Overpass house-number anchors by street & 15km cell
+const overpassAnchorCache = new Map<string, HouseNumberAnchor[]>();
 
-  const numVal = parseInt(houseNumber.split('/')[0], 10);
-  const ratio = Number.isFinite(numVal)
-    ? Math.max(0.12, Math.min(0.88, (numVal % 400) / 400))
-    : 0.25;
+interface OverpassElement {
+  type: 'node' | 'way';
+  id: number;
+  lat?: number;
+  lon?: number;
+  center?: { lat: number; lon: number };
+  tags?: Record<string, string>;
+}
 
-  return {
-    lat: minLat + (maxLat - minLat) * ratio,
-    lng: minLng + (maxLng - minLng) * ratio,
-  };
+function escapeOverpassRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractLeadingNumber(houseRaw: string): number {
+  const m = houseRaw.trim().match(/^(\d+)/);
+  return m ? parseInt(m[1], 10) : NaN;
 }
 
 /**
- * Dual-Layer Vietnamese Geocoding:
- * Layer 2 (optional): Goong Maps API when user enters API key in Settings.
- * Layer 1 (free default): Parallel Nominatim VN + Photon + Multi-ward VN House-Number Interpolation.
+ * Layer 2 (100% Free): Queries real OSM nodes/ways with addr:housenumber on the target street
+ * within a 15km bounding box via Overpass API (5s timeout + RAM cache).
+ */
+export async function queryOverpassHouseAnchors(
+  streetName: string,
+  near: GeoPoint,
+  signal?: AbortSignal
+): Promise<HouseNumberAnchor[]> {
+  const cleanStreet = streetName.trim();
+  if (cleanStreet.length < 2) return [];
+
+  const cellKey = `${cleanStreet.toLowerCase()}|${near.lat.toFixed(1)},${near.lng.toFixed(1)}`;
+  const cached = overpassAnchorCache.get(cellKey);
+  if (cached) return cached;
+
+  const deltaDeg = 0.135; // ~15 km radius
+  const south = (near.lat - deltaDeg).toFixed(4);
+  const north = (near.lat + deltaDeg).toFixed(4);
+  const west = (near.lng - deltaDeg).toFixed(4);
+  const east = (near.lng + deltaDeg).toFixed(4);
+  const regexStreet = escapeOverpassRegex(cleanStreet);
+
+  const ql = `[out:json][timeout:5];(node["addr:street"~"${regexStreet}",i]["addr:housenumber"](${south},${west},${north},${east});way["addr:street"~"${regexStreet}",i]["addr:housenumber"](${south},${west},${north},${east}););out center 100;`;
+
+  const timeoutCtrl = new AbortController();
+  const timeoutId = window.setTimeout(() => timeoutCtrl.abort(), 5200);
+  const onParentAbort = () => timeoutCtrl.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body: `data=${encodeURIComponent(ql)}`,
+      signal: timeoutCtrl.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { elements?: OverpassElement[] };
+    const anchors: HouseNumberAnchor[] = [];
+
+    for (const el of data.elements ?? []) {
+      const lat = el.lat ?? el.center?.lat;
+      const lng = el.lon ?? el.center?.lon;
+      const rawNum = el.tags?.['addr:housenumber'];
+      const st = el.tags?.['addr:street'] || cleanStreet;
+      if (lat == null || lng == null || !rawNum) continue;
+
+      const numericValue = extractLeadingNumber(rawNum);
+      if (!Number.isFinite(numericValue)) continue;
+
+      anchors.push({
+        houseNumberRaw: rawNum.trim(),
+        numericValue,
+        streetName: st,
+        ward: el.tags?.['addr:suburb'] || el.tags?.['addr:quarter'] || el.tags?.['addr:district'],
+        coords: { lat, lng },
+      });
+    }
+
+    overpassAnchorCache.set(cellKey, anchors);
+    return anchors;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * Matches exact/near-exact (±6) real OSM house anchors or performs strict bracketed linear
+ * interpolation between 2 adjacent real anchors (gap <= 120 numbers AND distance < 600m).
+ * Never guesses from distant numbers (e.g., never pins #100 near #1031).
+ */
+export function interpolateBetweenRealAnchors(
+  anchors: HouseNumberAnchor[],
+  houseNumberRaw: string,
+  fallbackStreetName: string
+): SearchPlaceResult | null {
+  const targetNum = extractLeadingNumber(houseNumberRaw);
+  if (!Number.isFinite(targetNum) || anchors.length === 0) return null;
+
+  const sorted = [...anchors].sort((a, b) => a.numericValue - b.numericValue);
+
+  // Case 1: Exact or near-exact match within ±6 house numbers
+  let closestExact: HouseNumberAnchor | null = null;
+  let closestDiff = Infinity;
+  for (const a of sorted) {
+    const diff = Math.abs(a.numericValue - targetNum);
+    if (diff <= 6 && diff < closestDiff) {
+      closestDiff = diff;
+      closestExact = a;
+    }
+  }
+
+  if (closestExact) {
+    const roadTitle = /^đường\s+/i.test(closestExact.streetName)
+      ? closestExact.streetName
+      : `Đường ${closestExact.streetName || fallbackStreetName}`;
+    return {
+      id: `overpass-exact-${closestExact.numericValue}-${closestExact.coords.lat.toFixed(5)}`,
+      name: `${houseNumberRaw} ${roadTitle}`,
+      address: normalizeVietnameseAddress(
+        [closestExact.ward, 'TP. Hồ Chí Minh'].filter(Boolean).join(', ')
+      ),
+      coords: closestExact.coords,
+      ward: closestExact.ward,
+      isInterpolated: false,
+      precision: 'exact_verified',
+      precisionNote:
+        closestDiff === 0
+          ? 'Khớp chính xác mốc số nhà OSM'
+          : `Khớp gần mốc số nhà thật #${closestExact.houseNumberRaw}`,
+    };
+  }
+
+  // Case 2: Strict linear interpolation between 2 real adjacent anchors (preferring same parity)
+  const targetParity = targetNum % 2;
+  const sameParity = sorted.filter((a) => a.numericValue % 2 === targetParity);
+  const pools = sameParity.length >= 2 ? [sameParity, sorted] : [sorted];
+
+  for (const pool of pools) {
+    let lower: HouseNumberAnchor | null = null;
+    let upper: HouseNumberAnchor | null = null;
+
+    for (const a of pool) {
+      if (a.numericValue <= targetNum) {
+        lower = a;
+      } else if (a.numericValue >= targetNum && !upper) {
+        upper = a;
+        break;
+      }
+    }
+
+    if (lower && upper && upper.numericValue > lower.numericValue) {
+      const numGap = upper.numericValue - lower.numericValue;
+      const geoDistMeters = calculateHaversineKm(lower.coords, upper.coords) * 1000;
+
+      if (numGap <= 120 && geoDistMeters < 600) {
+        const t = (targetNum - lower.numericValue) / numGap;
+        const coords: GeoPoint = {
+          lat: lower.coords.lat + t * (upper.coords.lat - lower.coords.lat),
+          lng: lower.coords.lng + t * (upper.coords.lng - lower.coords.lng),
+        };
+        const roadTitle = /^đường\s+/i.test(lower.streetName)
+          ? lower.streetName
+          : `Đường ${lower.streetName || fallbackStreetName}`;
+        return {
+          id: `overpass-interp-${targetNum}-${coords.lat.toFixed(5)}`,
+          name: `${houseNumberRaw} ${roadTitle}`,
+          address: normalizeVietnameseAddress(
+            [lower.ward || upper.ward, 'TP. Hồ Chí Minh'].filter(Boolean).join(', ')
+          ),
+          coords,
+          ward: lower.ward || upper.ward,
+          isInterpolated: true,
+          precision: 'interpolated_anchored',
+          precisionNote: `Ước tính giữa số ${lower.houseNumberRaw} và ${upper.houseNumberRaw}`,
+        };
+      }
+    }
+  }
+
+  // Case 3: No nearby real anchors exist — refuse to fabricate a false pin
+  return null;
+}
+
+/**
+ * 3-Tier Real-Anchored Vietnamese Geocoding:
+ * Tier 1: Goong Maps API (when user configures API key in Settings)
+ * Tier 2: Overpass API real addr:housenumber anchors (exact ±6 or strict bracketed interpolation)
+ * Tier 3: Honest Nominatim + Photon fallback (street_only — NEVER fabricates fake house pins on street centroids)
  */
 export async function searchPlaces(
   query: string,
@@ -698,7 +860,7 @@ export async function searchPlaces(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  // Layer 2: Optional Goong Maps Autocomplete
+  // Tier 1: Optional Goong Maps Autocomplete
   if (geocoding?.provider === 'goong' && geocoding.goongApiKey.trim()) {
     const goongResults = await fetchGoongAutocomplete(
       trimmed,
@@ -721,16 +883,21 @@ export async function searchPlaces(
   const nomStreetUrl = parsed.houseNumber
     ? `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
         `${parsed.streetName}, ${parsed.wardOrDistrictHint || currentCity}`
-      )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=15`
+      )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=12`
     : null;
 
   const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(
     parsed.houseNumber ? parsed.streetName : trimmed
-  )}&lat=${near.lat}&lon=${near.lng}&limit=12`;
+  )}&lat=${near.lat}&lon=${near.lng}&limit=10`;
 
   try {
-    const [nomDirectRes, nomStreetRes, photonRes] = await Promise.allSettled([
-      fetch(nomDirectUrl, { signal }).then((r) => (r.ok ? (r.json() as Promise<NominatimItem[]>) : [])),
+    const [overpassRes, nomDirectRes, nomStreetRes, photonRes] = await Promise.allSettled([
+      parsed.houseNumber
+        ? queryOverpassHouseAnchors(parsed.streetName, near, signal)
+        : Promise.resolve([] as HouseNumberAnchor[]),
+      fetch(nomDirectUrl, { signal }).then((r) =>
+        r.ok ? (r.json() as Promise<NominatimItem[]>) : []
+      ),
       nomStreetUrl
         ? fetch(nomStreetUrl, { signal }).then((r) =>
             r.ok ? (r.json() as Promise<NominatimItem[]>) : []
@@ -743,6 +910,7 @@ export async function searchPlaces(
 
     if (signal?.aborted) return [];
 
+    const anchors = overpassRes.status === 'fulfilled' ? overpassRes.value : [];
     const directItems = nomDirectRes.status === 'fulfilled' ? nomDirectRes.value : [];
     const streetItems = nomStreetRes.status === 'fulfilled' ? nomStreetRes.value : [];
     const photonFeatures =
@@ -751,7 +919,21 @@ export async function searchPlaces(
     const results: SearchPlaceResult[] = [];
     const seenKeys = new Set<string>();
 
-    // 1. Exact matches from Nominatim direct query
+    // Tier 2: Real-Anchored Overpass House Number match or strict bracketed interpolation
+    let anchoredMatch: SearchPlaceResult | null = null;
+    if (parsed.houseNumber && anchors.length > 0) {
+      anchoredMatch = interpolateBetweenRealAnchors(
+        anchors,
+        parsed.houseNumber,
+        parsed.streetName
+      );
+      if (anchoredMatch) {
+        results.push(anchoredMatch);
+        seenKeys.add(`${anchoredMatch.name.toLowerCase()}|${(anchoredMatch.ward || '').toLowerCase()}`);
+      }
+    }
+
+    // Tier 3a: Exact Nominatim direct results (only real OSM house_number or POI/street)
     for (const item of directItems) {
       const lat = parseFloat(item.lat);
       const lng = parseFloat(item.lon);
@@ -760,7 +942,8 @@ export async function searchPlaces(
       const district = addr?.city_district || addr?.district || '';
       const city = addr?.city || addr?.town || addr?.state || '';
       const road = addr?.road || item.name || item.display_name.split(',')[0];
-      const name = addr?.house_number ? `${addr.house_number} ${road}` : road;
+      const hasRealHouse = Boolean(addr?.house_number);
+      const name = hasRealHouse ? `${addr!.house_number} ${road}` : road;
       const formattedAddr = normalizeVietnameseAddress(
         [ward, district, city].filter(Boolean).join(', ') || item.display_name
       );
@@ -775,76 +958,58 @@ export async function searchPlaces(
           category: item.type,
           ward,
           isInterpolated: false,
+          precision: hasRealHouse ? 'exact_verified' : parsed.houseNumber ? 'street_only' : 'exact_verified',
+          precisionNote:
+            !hasRealHouse && parsed.houseNumber && !anchoredMatch
+              ? `Chưa có dữ liệu số nhà ${parsed.houseNumber} trên bản đồ mở — Chọn đoạn đường hoặc thêm Goong API Key trong Cài đặt`
+              : undefined,
         });
       }
     }
 
-    // 2. Multi-Ward VN House Number Interpolation when user typed a house number (e.g. "100 hậu giang")
-    if (parsed.houseNumber) {
-      const hasExactHouseMatch = results.some((r) =>
-        r.name.toLowerCase().startsWith(`${parsed.houseNumber!.toLowerCase()} `)
-      );
-
-      if (!hasExactHouseMatch) {
-        const wardGroups = new Map<string, NominatimItem>();
-
-        for (const sItem of [...streetItems, ...directItems]) {
-          const road = sItem.address?.road || sItem.name || '';
-          if (!road) continue;
-          const ward =
-            sItem.address?.suburb ||
-            sItem.address?.quarter ||
-            sItem.address?.neighbourhood ||
-            sItem.address?.city_district ||
-            'Khu vực trung tâm';
-          const wardKey = `${road.toLowerCase()}|${ward.toLowerCase()}`;
-          if (!wardGroups.has(wardKey)) {
-            wardGroups.set(wardKey, sItem);
-          }
+    // Tier 3b: Honest multi-ward street segments when house number wasn't found in Overpass/Nominatim
+    if (parsed.houseNumber && !anchoredMatch) {
+      const wardGroups = new Map<string, NominatimItem>();
+      for (const sItem of streetItems) {
+        const road = sItem.address?.road || sItem.name || '';
+        if (!road) continue;
+        const ward =
+          sItem.address?.suburb ||
+          sItem.address?.quarter ||
+          sItem.address?.neighbourhood ||
+          sItem.address?.city_district ||
+          '';
+        const key = `${road.toLowerCase()}|${ward.toLowerCase()}`;
+        if (!wardGroups.has(key) && !seenKeys.has(key)) {
+          wardGroups.set(key, sItem);
         }
+      }
 
-        const synthesized: SearchPlaceResult[] = [];
-        for (const [, sItem] of wardGroups) {
-          const baseCoord: GeoPoint = {
-            lat: parseFloat(sItem.lat),
-            lng: parseFloat(sItem.lon),
-          };
-          const interpCoord = interpolateHouseCoordInBbox(
-            baseCoord,
-            sItem.boundingbox,
-            parsed.houseNumber
-          );
-          const roadTitle = sItem.address?.road || `Đường ${parsed.streetName}`;
-          const cleanRoad = /^đường\s+/i.test(roadTitle) ? roadTitle : `Đường ${roadTitle}`;
-          const ward = sItem.address?.suburb || sItem.address?.quarter || '';
-          const district = sItem.address?.city_district || sItem.address?.district || '';
-          const city = sItem.address?.city || sItem.address?.town || sItem.address?.state || 'TP. Hồ Chí Minh';
-
-          synthesized.push({
-            id: `vn-interp-${sItem.place_id}-${parsed.houseNumber}`,
-            name: `${parsed.houseNumber} ${cleanRoad}`,
-            address: normalizeVietnameseAddress(
-              [ward, district, city].filter(Boolean).join(', ')
-            ),
-            coords: interpCoord,
-            ward,
-            isInterpolated: true,
-          });
-        }
-
-        // Sort synthesized multi-ward house numbers by distance from user (nearest first!)
-        synthesized.sort(
-          (a, b) => calculateHaversineKm(near, a.coords) - calculateHaversineKm(near, b.coords)
-        );
-        results.unshift(...synthesized.slice(0, 5));
+      for (const [key, sItem] of wardGroups) {
+        seenKeys.add(key);
+        const road = sItem.address?.road || sItem.name || parsed.streetName;
+        const ward = sItem.address?.suburb || sItem.address?.quarter || '';
+        const district = sItem.address?.city_district || sItem.address?.district || '';
+        const city = sItem.address?.city || sItem.address?.town || sItem.address?.state || 'TP. Hồ Chí Minh';
+        results.push({
+          id: `street-${sItem.place_id}`,
+          name: road,
+          address: normalizeVietnameseAddress([ward, district, city].filter(Boolean).join(', ')),
+          coords: { lat: parseFloat(sItem.lat), lng: parseFloat(sItem.lon) },
+          ward,
+          isInterpolated: false,
+          precision: 'street_only',
+          precisionNote: `Chưa có dữ liệu số nhà ${parsed.houseNumber} trên bản đồ mở — Chọn đoạn đường hoặc thêm Goong API Key trong Cài đặt`,
+        });
       }
     }
 
-    // 3. Append unique Photon suggestions (filtered near Vietnam)
+    // Tier 3c: Photon suggestions
     for (let idx = 0; idx < photonFeatures.length; idx++) {
       const f = photonFeatures[idx];
       const p = f.properties;
       const [lng, lat] = f.geometry.coordinates;
+      const hasRealHouse = Boolean(p.housenumber);
       const name = p.name || [p.housenumber, p.street].filter(Boolean).join(' ') || 'Địa điểm';
       const addressParts = [p.street, p.district, p.city || p.state].filter(Boolean);
       const uniqueAddress = normalizeVietnameseAddress(
@@ -859,17 +1024,22 @@ export async function searchPlaces(
           address: uniqueAddress,
           coords: { lat, lng },
           category: p.osm_value,
+          precision: hasRealHouse || !parsed.houseNumber ? 'exact_verified' : 'street_only',
+          precisionNote:
+            !hasRealHouse && parsed.houseNumber && !anchoredMatch
+              ? `Chưa có dữ liệu số nhà ${parsed.houseNumber} trên bản đồ mở`
+              : undefined,
         });
       }
     }
 
-    // Sort results: prioritized synthesized house numbers stay on top, otherwise sort by nearest distance
-    const topInterpolated = results.filter((r) => r.isInterpolated);
-    const regular = results
-      .filter((r) => !r.isInterpolated)
+    // Keep real-anchored match at the very top, sort others by distance
+    const pinnedTop = anchoredMatch ? [anchoredMatch] : [];
+    const rest = results
+      .filter((r) => !anchoredMatch || r.id !== anchoredMatch.id)
       .sort((a, b) => calculateHaversineKm(near, a.coords) - calculateHaversineKm(near, b.coords));
 
-    return [...topInterpolated, ...regular].slice(0, 10);
+    return [...pinnedTop, ...rest].slice(0, 10);
   } catch (err) {
     if ((err as Error).name === 'AbortError') return [];
     return [];

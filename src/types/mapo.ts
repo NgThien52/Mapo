@@ -265,6 +265,19 @@ export interface GeocodingSettings {
   goongApiKey: string;
 }
 
+export type AddressMatchPrecision =
+  | 'exact_verified'
+  | 'interpolated_anchored'
+  | 'street_only';
+
+export interface HouseNumberAnchor {
+  houseNumberRaw: string;
+  numericValue: number;
+  streetName: string;
+  ward?: string;
+  coords: GeoPoint;
+}
+
 export interface SearchPlaceResult {
   id: string;
   name: string;
@@ -272,6 +285,8 @@ export interface SearchPlaceResult {
   coords: GeoPoint;
   category?: string;
   isInterpolated?: boolean;
+  precision?: AddressMatchPrecision;
+  precisionNote?: string;
   goongPlaceId?: string;
   ward?: string;
 }

@@ -1221,6 +1221,7 @@ export const App: React.FC = () => {
           }}
           onRequestDirections={(place) => handleRouteToDestination(place.coords, place.name)}
           onCheckInHere={() => setIsCameraOpen(true)}
+          onOpenGeocodingSettings={() => setIsSettingsOpen(true)}
           onNotify={(title, subtitle) => pushToast(title, subtitle, 'success')}
         />
       )}

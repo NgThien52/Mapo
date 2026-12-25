@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
-import { Camera, Check, Copy, MapPin, Navigation, Share2, X } from 'lucide-react';
+import { Camera, Check, Copy, KeyRound, MapPin, Navigation, Share2, X } from 'lucide-react';
 import type { DistanceUnit, GeoPoint, SearchPlaceResult } from '../types/mapo';
 import { calculateHaversineKm, formatDistance } from '../services/mapService';
 import { formatCoordStamp } from '../services/imageProcessor';
@@ -14,6 +14,7 @@ interface PlaceDetailSheetProps {
   onClose: () => void;
   onRequestDirections: (place: SearchPlaceResult) => void;
   onCheckInHere: () => void;
+  onOpenGeocodingSettings: () => void;
   onNotify: (title: string, subtitle?: string) => void;
 }
 
@@ -25,6 +26,7 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
   onClose,
   onRequestDirections,
   onCheckInHere,
+  onOpenGeocodingSettings,
   onNotify,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -85,15 +87,36 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
                   {place.name}
                 </h3>
-                {place.isInterpolated && (
+                {place.precision === 'interpolated_anchored' && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-mapo-primary text-[11px] font-bold">
+                    {place.precisionNote || 'Nội suy giữa 2 mốc thật'}
+                  </span>
+                )}
+                {place.precision === 'street_only' && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
-                    Ước tính trên tuyến đường
+                    Chỉ khớp tên đường
                   </span>
                 )}
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
                 {place.address}
               </p>
+              {place.precision === 'street_only' && (
+                <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 space-y-1.5">
+                  <p className="text-xs text-amber-800 dark:text-amber-200 leading-snug">
+                    {place.precisionNote ||
+                      'Chưa có mốc số nhà chi tiết trên bản đồ mở OSM cho tuyến đường này.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenGeocodingSettings}
+                    className="inline-flex items-center gap-1.5 text-xs font-extrabold text-mapo-primary hover:underline"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Bật tìm số nhà chính xác (Goong Key)</span>
+                  </button>
+                </div>
+              )}
               <div className="flex items-center gap-2.5 flex-wrap mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                 <span className="px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/70 text-mapo-primary font-bold">
                   Cách bạn {formatDistance(straightMeters, distanceUnit)}

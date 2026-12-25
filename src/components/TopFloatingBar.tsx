@@ -251,9 +251,14 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
                                 >
                                   {place.name}
                                 </p>
-                                {place.isInterpolated && (
+                                {place.precision === 'interpolated_anchored' && (
+                                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-mapo-primary text-[10px] font-bold">
+                                    Nội suy mốc thật
+                                  </span>
+                                )}
+                                {place.precision === 'street_only' && (
                                   <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
-                                    Ước tính
+                                    Theo tuyến đường
                                   </span>
                                 )}
                               </div>
