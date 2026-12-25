@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import type {
   FriendProfile,
@@ -8,7 +8,7 @@ import type {
   RoadAlert,
   RouteData,
 } from '../types/mapo';
-import { getMapStyleSpec } from '../services/mapService';
+import { getFallbackOsmStyleSpec, getMapStyleSpec } from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
 
@@ -55,6 +55,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleRef = useRef<MapStyleMode>(mapStyle);
   const routeRef = useRef<RouteData | null>(route);
+  const fallbackAppliedRef = useRef<boolean>(false);
+  const [useDarkCssFilter, setUseDarkCssFilter] = useState(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
@@ -147,6 +149,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       syncRouteLayer(map, routeRef.current);
     });
 
+    map.on('error', (e) => {
+      const errMsg = e?.error?.message || '';
+      if (
+        !fallbackAppliedRef.current &&
+        styleRef.current !== 'satellite' &&
+        (errMsg.includes('openfreemap') || errMsg.includes('Failed to fetch') || errMsg.includes('AJAXError'))
+      ) {
+        fallbackAppliedRef.current = true;
+        setUseDarkCssFilter(styleRef.current === 'dark');
+        map.setStyle(getFallbackOsmStyleSpec());
+      }
+    });
+
     mapRef.current = map;
 
     return () => {
@@ -166,6 +181,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const map = mapRef.current;
     if (!map || styleRef.current === mapStyle) return;
     styleRef.current = mapStyle;
+    fallbackAppliedRef.current = false;
+    setUseDarkCssFilter(false);
     map.setStyle(getMapStyleSpec(mapStyle));
   }, [mapStyle]);
 
@@ -411,7 +428,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 w-full h-[100dvh] z-0"
+      className={`fixed inset-0 w-full h-[100dvh] z-0 ${useDarkCssFilter ? 'mapo-dark-osm-filter' : ''}`}
       aria-label="Bản đồ du lịch Mapo"
     />
   );

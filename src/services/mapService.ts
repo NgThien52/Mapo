@@ -8,34 +8,9 @@ export const DEFAULT_CENTER: GeoPoint = {
   lng: 106.7009,
 };
 
-export function getMapStyleSpec(mode: MapStyleMode): StyleSpecification {
+export function getMapStyleSpec(mode: MapStyleMode): string | StyleSpecification {
   if (mode === 'dark') {
-    return {
-      version: 8,
-      name: 'Mapo Dark Matter',
-      sources: {
-        cartoDark: {
-          type: 'raster',
-          tiles: [
-            'https://a.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-            'https://b.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-            'https://c.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-            'https://d.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
-          ],
-          tileSize: 256,
-          attribution: '© OpenStreetMap contributors © CARTO',
-        },
-      },
-      layers: [
-        {
-          id: 'carto-dark-layer',
-          type: 'raster',
-          source: 'cartoDark',
-          minzoom: 0,
-          maxzoom: 20,
-        },
-      ],
-    };
+    return 'https://tiles.openfreemap.org/styles/dark';
   }
 
   if (mode === 'satellite') {
@@ -51,11 +26,10 @@ export function getMapStyleSpec(mode: MapStyleMode): StyleSpecification {
           tileSize: 256,
           attribution: 'Tiles © Esri — World Imagery',
         },
-        cartoLabels: {
+        esriLabels: {
           type: 'raster',
           tiles: [
-            'https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png',
-            'https://b.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png',
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
           ],
           tileSize: 256,
         },
@@ -69,39 +43,38 @@ export function getMapStyleSpec(mode: MapStyleMode): StyleSpecification {
           maxzoom: 19,
         },
         {
-          id: 'satellite-labels-layer',
+          id: 'esri-labels-layer',
           type: 'raster',
-          source: 'cartoLabels',
+          source: 'esriLabels',
           minzoom: 0,
-          maxzoom: 20,
+          maxzoom: 19,
         },
       ],
     };
   }
 
+  return 'https://tiles.openfreemap.org/styles/liberty';
+}
+
+export function getFallbackOsmStyleSpec(): StyleSpecification {
   return {
     version: 8,
-    name: 'Mapo Voyager Light',
+    name: 'OpenStreetMap Fallback',
     sources: {
-      cartoLight: {
+      osmRaster: {
         type: 'raster',
-        tiles: [
-          'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-          'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-          'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-          'https://d.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-        ],
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
         tileSize: 256,
-        attribution: '© OpenStreetMap contributors © CARTO',
+        attribution: '© OpenStreetMap contributors',
       },
     },
     layers: [
       {
-        id: 'carto-light-layer',
+        id: 'osm-raster-layer',
         type: 'raster',
-        source: 'cartoLight',
+        source: 'osmRaster',
         minzoom: 0,
-        maxzoom: 20,
+        maxzoom: 19,
       },
     ],
   };

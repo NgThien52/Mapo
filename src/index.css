@@ -41,6 +41,10 @@
   right: 8px !important;
 }
 
+.mapo-dark-osm-filter .maplibregl-canvas {
+  filter: invert(92%) hue-rotate(180deg) brightness(94%) contrast(90%);
+}
+
 /* Custom User GPS Pulse Marker */
 .mapo-user-marker {
   position: relative;
