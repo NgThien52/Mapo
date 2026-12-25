@@ -1,3 +1,4 @@
+import type maplibregl from 'maplibre-gl';
 import type { StyleSpecification } from 'maplibre-gl';
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
@@ -5,6 +6,7 @@ import type {
   DistanceUnit,
   GeoPoint,
   MapBaseType,
+  MapColorPaletteConfig,
   RouteData,
   RouteStep,
   SearchPlaceResult,
@@ -86,11 +88,186 @@ export function getMapStyleSpec(
     };
   }
 
-  // Default Vector Style (OpenFreeMap Bright / Fiord)
+  // Default Vector Style (OpenFreeMap Liberty for Light, Fiord for Dark — graded by tuneMapStyleLayers)
   return resolvedTheme === 'dark'
     ? 'https://tiles.openfreemap.org/styles/fiord'
-    : 'https://tiles.openfreemap.org/styles/bright';
+    : 'https://tiles.openfreemap.org/styles/liberty';
 }
+
+export const LIGHT_MAP_PALETTE: MapColorPaletteConfig = {
+  background: '#F1F3F4',
+  parkFill: '#CEEAD6',
+  waterFill: '#AADAFF',
+  buildingFill: '#E8EAED',
+  roadMinor: '#FFFFFF',
+  roadMajor: '#F8FAFC',
+  roadHighway: '#FEF3C7',
+  roadCasing: '#CBD5E1',
+  labelPrimary: '#3C4043',
+  labelSecondary: '#5F6368',
+  labelHalo: '#FFFFFF',
+};
+
+export const DARK_MAP_PALETTE: MapColorPaletteConfig = {
+  background: '#172033',
+  parkFill: '#16332E',
+  waterFill: '#0F2942',
+  buildingFill: '#1E293B',
+  roadMinor: '#2B384E',
+  roadMajor: '#3B4D6B',
+  roadHighway: '#475E82',
+  roadCasing: '#1E293B',
+  labelPrimary: '#F1F5F9',
+  labelSecondary: '#CBD5E1',
+  labelHalo: '#0F172A',
+};
+
+function safeSetPaint(
+  map: maplibregl.Map,
+  layerId: string,
+  prop: string,
+  value: unknown
+): void {
+  try {
+    map.setPaintProperty(layerId, prop, value);
+  } catch {
+    // Ignore properties not supported on a specific layer
+  }
+}
+
+/**
+ * Real-time Google Maps-calibrated color grading for OpenFreeMap vector layers.
+ * Light mode: cool neutral gray/mint/sky palette without warm yellow cast.
+ * Dark mode: balanced night slate with elevated road visibility & crisp white labels.
+ */
+export function tuneMapStyleLayers(map: maplibregl.Map, isDark: boolean): boolean {
+  const style = map.getStyle();
+  if (!style || !Array.isArray(style.layers) || style.layers.length === 0) {
+    return false;
+  }
+
+  const palette = isDark ? DARK_MAP_PALETTE : LIGHT_MAP_PALETTE;
+
+  for (const layer of style.layers) {
+    const id = layer.id.toLowerCase();
+
+    // Never touch Mapo custom overlays (OSRM route, measure tool, traffic)
+    if (id.startsWith('mapo-')) continue;
+
+    if (layer.type === 'background') {
+      safeSetPaint(map, layer.id, 'background-color', palette.background);
+      continue;
+    }
+
+    if (layer.type === 'fill') {
+      if (id.includes('water') || id.includes('ocean') || id.includes('lake') || id.includes('river')) {
+        safeSetPaint(map, layer.id, 'fill-color', palette.waterFill);
+      } else if (
+        id.includes('park') ||
+        id.includes('grass') ||
+        id.includes('wood') ||
+        id.includes('forest') ||
+        id.includes('green') ||
+        id.includes('garden') ||
+        id.includes('meadow') ||
+        id.includes('wetland')
+      ) {
+        safeSetPaint(map, layer.id, 'fill-color', palette.parkFill);
+      } else if (id.includes('building')) {
+        safeSetPaint(map, layer.id, 'fill-color', palette.buildingFill);
+        safeSetPaint(map, layer.id, 'fill-opacity', isDark ? 0.85 : 0.75);
+      } else if (
+        id.includes('landcover') ||
+        id.includes('landuse') ||
+        id.includes('residential') ||
+        id.includes('commercial') ||
+        id.includes('industrial') ||
+        id.includes('suburb') ||
+        id.includes('sand') ||
+        id.includes('glacier') ||
+        id.includes('aerodrome')
+      ) {
+        safeSetPaint(map, layer.id, 'fill-color', palette.background);
+      }
+      continue;
+    }
+
+    if (layer.type === 'fill-extrusion' && id.includes('building')) {
+      safeSetPaint(map, layer.id, 'fill-extrusion-color', palette.buildingFill);
+      safeSetPaint(map, layer.id, 'fill-extrusion-opacity', isDark ? 0.82 : 0.75);
+      continue;
+    }
+
+    if (layer.type === 'line') {
+      if (id.includes('waterway') || id.includes('river') || id.includes('canal') || id.includes('stream')) {
+        safeSetPaint(map, layer.id, 'line-color', palette.waterFill);
+        continue;
+      }
+
+      const isRoadLayer =
+        id.includes('road') ||
+        id.includes('highway') ||
+        id.includes('motorway') ||
+        id.includes('trunk') ||
+        id.includes('primary') ||
+        id.includes('secondary') ||
+        id.includes('tertiary') ||
+        id.includes('street') ||
+        id.includes('minor') ||
+        id.includes('service') ||
+        id.includes('bridge') ||
+        id.includes('tunnel') ||
+        id.includes('link');
+
+      if (!isRoadLayer) continue;
+
+      const isCasing = id.includes('casing') || id.includes('outline');
+      const isHighway = id.includes('motorway') || id.includes('trunk');
+      const isMajor = id.includes('primary') || id.includes('secondary') || id.includes('tertiary');
+
+      if (isCasing) {
+        if (isHighway) {
+          safeSetPaint(map, layer.id, 'line-color', isDark ? '#1E293B' : '#FCD34D');
+        } else if (isMajor) {
+          safeSetPaint(map, layer.id, 'line-color', palette.roadCasing);
+        } else {
+          safeSetPaint(map, layer.id, 'line-color', isDark ? '#172033' : '#DADCE0');
+        }
+      } else {
+        if (isHighway) {
+          safeSetPaint(map, layer.id, 'line-color', palette.roadHighway);
+        } else if (isMajor) {
+          safeSetPaint(map, layer.id, 'line-color', palette.roadMajor);
+        } else {
+          safeSetPaint(map, layer.id, 'line-color', palette.roadMinor);
+        }
+      }
+      continue;
+    }
+
+    if (layer.type === 'symbol') {
+      const isSecondary =
+        id.includes('poi') ||
+        id.includes('housenumber') ||
+        id.includes('water') ||
+        id.includes('park') ||
+        id.includes('minor');
+      safeSetPaint(
+        map,
+        layer.id,
+        'text-color',
+        isSecondary ? palette.labelSecondary : palette.labelPrimary
+      );
+      safeSetPaint(map, layer.id, 'text-halo-color', palette.labelHalo);
+      safeSetPaint(map, layer.id, 'text-halo-width', isDark ? 1.6 : 1.5);
+      safeSetPaint(map, layer.id, 'text-halo-blur', isDark ? 0.5 : 0.4);
+    }
+  }
+
+  return true;
+}
+
+export const applyMapColorGrading = tuneMapStyleLayers;
 
 export function getFallbackOsmStyleSpec(): StyleSpecification {
   return {

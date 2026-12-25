@@ -113,6 +113,22 @@ export interface RoadAlert {
 
 export type MapBaseType = 'default' | 'satellite' | 'terrain';
 
+export type MapStylePreset = 'google-cool-light' | 'google-night-dark' | 'satellite' | 'terrain';
+
+export interface MapColorPaletteConfig {
+  background: string;
+  parkFill: string;
+  waterFill: string;
+  buildingFill: string;
+  roadMinor: string;
+  roadMajor: string;
+  roadHighway: string;
+  roadCasing: string;
+  labelPrimary: string;
+  labelSecondary: string;
+  labelHalo: string;
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type SurfaceContrastMode = 'light-glass' | 'dark-glass';

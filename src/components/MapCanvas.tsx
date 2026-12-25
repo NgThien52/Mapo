@@ -15,6 +15,7 @@ import {
   getFallbackOsmStyleSpec,
   getMapStyleSpec,
   GOOGLE_TRAFFIC_TILES,
+  tuneMapStyleLayers,
 } from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
@@ -84,6 +85,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const styleKey = `${mapBaseType}:${mapBaseType === 'default' ? resolvedTheme : 'fixed'}`;
   const styleKeyRef = useRef<string>(styleKey);
   const baseTypeRef = useRef<MapBaseType>(mapBaseType);
+  const resolvedThemeRef = useRef<'light' | 'dark'>(resolvedTheme);
+  const isGradingAppliedRef = useRef<string | null>(null);
   const routeRef = useRef<RouteData | null>(route);
   const overlaysRef = useRef<MapOverlaysState>(overlays);
   const measureRef = useRef<MeasureState>(measureState);
@@ -98,6 +101,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const alertMarkersRef = useRef<maplibregl.Marker[]>([]);
 
   baseTypeRef.current = mapBaseType;
+  resolvedThemeRef.current = resolvedTheme;
   routeRef.current = route;
   overlaysRef.current = overlays;
   measureRef.current = measureState;
@@ -304,10 +308,25 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
 
+    const applyGradingOnce = () => {
+      if (baseTypeRef.current !== 'default' || fallbackAppliedRef.current) return;
+      if (isGradingAppliedRef.current === styleKeyRef.current) return;
+      // Mark BEFORE setPaintProperty calls to guarantee zero infinite styledata loops
+      isGradingAppliedRef.current = styleKeyRef.current;
+      tuneMapStyleLayers(map, resolvedThemeRef.current === 'dark');
+    };
+
     map.on('style.load', () => {
+      applyGradingOnce();
       syncTrafficLayer(map, overlaysRef.current.traffic);
       syncRouteLayer(map, routeRef.current);
       syncMeasureLayer(map, measureRef.current);
+    });
+
+    map.on('styledata', () => {
+      if (map.isStyleLoaded()) {
+        applyGradingOnce();
+      }
     });
 
     map.on('click', (e) => {
@@ -353,6 +372,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const map = mapRef.current;
     if (!map || styleKeyRef.current === styleKey) return;
     styleKeyRef.current = styleKey;
+    isGradingAppliedRef.current = null;
     fallbackAppliedRef.current = false;
     map.setStyle(getMapStyleSpec(mapBaseType, resolvedTheme), { diff: false });
   }, [styleKey, mapBaseType, resolvedTheme]);
