@@ -3,6 +3,7 @@ import { BookOpen, Layers, Loader2, MapPin, Search, Settings, Sparkles, X } from
 import type {
   DemoScenarioId,
   DistanceUnit,
+  GeocodingSettings,
   GeoPoint,
   MapBaseType,
   MapOverlaysState,
@@ -18,6 +19,7 @@ interface TopFloatingBarProps {
   surfaceContrast: SurfaceContrastMode;
   overlays: MapOverlaysState;
   distanceUnit: DistanceUnit;
+  geocoding: GeocodingSettings;
   userLocation: GeoPoint;
   activeDemoScenario: DemoScenarioId;
   isNavigating: boolean;
@@ -32,6 +34,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
   surfaceContrast,
   overlays,
   distanceUnit,
+  geocoding,
   userLocation,
   activeDemoScenario,
   isNavigating,
@@ -92,7 +95,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
     setIsSearching(true);
 
     const timer = window.setTimeout(async () => {
-      const places = await searchPlaces(trimmed, userLocation, controller.signal);
+      const places = await searchPlaces(trimmed, userLocation, controller.signal, geocoding);
       if (!controller.signal.aborted) {
         setResults(places);
         setIsSearching(false);
@@ -104,7 +107,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, userLocation]);
+  }, [query, userLocation, geocoding]);
 
   // Close autocomplete on outside click
   useEffect(() => {
@@ -240,16 +243,25 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <p
-                                className={`text-[15px] font-semibold truncate ${
-                                  isDarkSurface ? 'text-white' : 'text-slate-900'
-                                }`}
-                              >
-                                {place.name}
-                              </p>
-                              <span className="shrink-0 text-xs font-bold text-mapo-primary bg-sky-50 dark:bg-sky-950/80 px-2 py-0.5 rounded-full">
-                                {formatDistance(distMeters, distanceUnit)}
-                              </span>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <p
+                                  className={`text-[15px] font-semibold truncate ${
+                                    isDarkSurface ? 'text-white' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {place.name}
+                                </p>
+                                {place.isInterpolated && (
+                                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                    Ước tính
+                                  </span>
+                                )}
+                              </div>
+                              {!place.goongPlaceId && (
+                                <span className="shrink-0 text-xs font-bold text-mapo-primary bg-sky-50 dark:bg-sky-950/80 px-2 py-0.5 rounded-full">
+                                  {formatDistance(distMeters, distanceUnit)}
+                                </span>
+                              )}
                             </div>
                             <p
                               className={`text-[13px] truncate mt-0.5 ${

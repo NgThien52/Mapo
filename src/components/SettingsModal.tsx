@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  KeyRound,
   Loader2,
   Monitor,
   Moon,
@@ -331,6 +332,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Geocoding Provider (Free VN Hybrid vs Optional Goong API Key) */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-mapo-primary" />
+                  <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    Nguồn tìm kiếm địa chỉ
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        geocoding: { ...settings.geocoding, provider: 'free_hybrid' },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                      settings.geocoding.provider === 'free_hybrid'
+                        ? 'bg-mapo-primary text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Miễn phí
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        geocoding: { ...settings.geocoding, provider: 'goong' },
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                      settings.geocoding.provider === 'goong'
+                        ? 'bg-mapo-primary text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Goong API
+                  </button>
+                </div>
+              </div>
+
+              {settings.geocoding.provider === 'goong' ? (
+                <div className="space-y-1.5">
+                  <input
+                    type="password"
+                    value={settings.geocoding.goongApiKey}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        geocoding: { ...settings.geocoding, goongApiKey: e.target.value },
+                      })
+                    }
+                    placeholder="Dán Goong Maps API Key của bạn..."
+                    className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-mapo-primary"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Key chỉ lưu cục bộ trên thiết bị của bạn. Tự động chuyển về chế độ Miễn phí nếu key trống hoặc hết hạn mức.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  Dùng OSM Nominatim + Photon kết hợp nội suy số nhà Việt Nam theo từng phường (100% miễn phí).
+                </p>
+              )}
             </div>
 
             {/* Sound Alert Toggle */}

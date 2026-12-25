@@ -15,6 +15,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { MeasureToolBar } from './components/MeasureToolBar';
 import { FeatureGuideModal } from './components/FeatureGuideModal';
 import { ActiveDemoBanner } from './components/ActiveDemoBanner';
+import { PlaceDetailSheet } from './components/PlaceDetailSheet';
+import { RouteOverviewSheet } from './components/RouteOverviewSheet';
 import {
   INITIAL_FRIENDS,
   INITIAL_PHOTOS,
@@ -24,7 +26,10 @@ import {
   calculateBearing,
   calculateHaversineKm,
   calculatePolylineDistanceMeters,
+  fetchMultipleRoutesOSRM,
   fetchRoute,
+  resolveGoongPlaceCoords,
+  routeOptionToRouteData,
 } from './services/mapService';
 import {
   getFastRefinedPosition,
@@ -78,10 +83,12 @@ import type {
   PhotoComment,
   RoadAlert,
   RouteData,
+  RouteOption,
   ScenicWaypointAlert,
   SearchPlaceResult,
   SurfaceContrastMode,
   ToastNotification,
+  UiFlowStage,
   UserIdentity,
   UserLocationState,
 } from './types/mapo';
@@ -120,6 +127,12 @@ export const App: React.FC = () => {
     loadComments()
   );
   const [totalDistanceKm, setTotalDistanceKm] = useState<number>(() => loadTotalDistanceKm());
+
+  const [uiFlowStage, setUiFlowStage] = useState<UiFlowStage>('idle');
+  const [selectedPlace, setSelectedPlace] = useState<SearchPlaceResult | null>(null);
+  const [routeOptions, setRouteOptions] = useState<RouteOption[]>([]);
+  const [selectedRouteIndex, setSelectedRouteIndex] = useState<number>(0);
+  const [isLoadingRoutes, setIsLoadingRoutes] = useState<boolean>(false);
 
   const [route, setRoute] = useState<RouteData | null>(null);
   const [isNavigating, setIsNavigating] = useState(false);
@@ -430,6 +443,10 @@ export const App: React.FC = () => {
     setDemoAlerts([]);
     setIsNavigating(false);
     setIsNavCameraFollowing(true);
+    setUiFlowStage('idle');
+    setSelectedPlace(null);
+    setRouteOptions([]);
+    setSelectedRouteIndex(0);
     setRoute(null);
     setNavState(null);
     setActiveScenicAlert(null);
@@ -482,6 +499,18 @@ export const App: React.FC = () => {
       }
       if (isNavigating) {
         setIsNavigating(false);
+        setUiFlowStage(routeOptions.length > 0 ? 'choosing_route' : 'idle');
+        return true;
+      }
+      if (uiFlowStage === 'choosing_route') {
+        setRoute(null);
+        setRouteOptions([]);
+        setUiFlowStage(selectedPlace ? 'viewing_place' : 'idle');
+        return true;
+      }
+      if (uiFlowStage === 'viewing_place' || selectedPlace) {
+        setSelectedPlace(null);
+        setUiFlowStage('idle');
         return true;
       }
       if (route) {
@@ -525,6 +554,9 @@ export const App: React.FC = () => {
     measureState.active,
     isDemoActive,
     isNavigating,
+    uiFlowStage,
+    selectedPlace,
+    routeOptions.length,
     route,
     handleStopDemo,
   ]);
@@ -727,6 +759,33 @@ export const App: React.FC = () => {
     setLocationState((prev) => (prev.isCentered ? { ...prev, isCentered: false } : prev));
   }, []);
 
+  // Step 1 of Google Maps flow: Selecting a search result ONLY drops Red Pin & opens PlaceDetailSheet
+  const handleSelectPlace = useCallback(
+    async (place: SearchPlaceResult) => {
+      if (isDemoActive) {
+        handleStopDemo();
+      }
+      const resolved =
+        place.goongPlaceId && settings.geocoding.goongApiKey
+          ? await resolveGoongPlaceCoords(place, settings.geocoding.goongApiKey)
+          : place;
+
+      setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
+      setIsNavigating(false);
+      setRoute(null);
+      setRouteOptions([]);
+      setSelectedRouteIndex(0);
+      setNavState(null);
+      setActiveScenicAlert(null);
+
+      setSelectedPlace(resolved);
+      setUiFlowStage('viewing_place');
+      flyTo(resolved.coords, resolved.isInterpolated ? 18 : 17.5, 0, 'fly', 850);
+    },
+    [isDemoActive, handleStopDemo, settings.geocoding.goongApiKey, flyTo]
+  );
+
+  // Step 2 of Google Maps flow: Clicking "Đường đi" fetches 2-3 OSRM route alternatives
   const handleRouteToDestination = useCallback(
     async (destCoords: GeoPoint, destName: string) => {
       if (isDemoActive) {
@@ -740,20 +799,35 @@ export const App: React.FC = () => {
       currentStepIndexRef.current = 0;
       passedScenicIdsRef.current.clear();
       announcedAlertIdRef.current = null;
+      setIsLoadingRoutes(true);
 
-      pushToast('Đang tính toán lộ trình OSRM...', destName, 'info');
-      const newRoute = await fetchRoute(userLocation, destCoords, destName);
-      setRoute(newRoute);
-      setToast(null);
+      try {
+        pushToast('Đang tìm các tuyến đường OSRM...', destName, 'info');
+        const options = await fetchMultipleRoutesOSRM(userLocation, destCoords, destName);
+        setRouteOptions(options);
+        setSelectedRouteIndex(0);
+        if (options.length > 0) {
+          setRoute(routeOptionToRouteData(options[0], destName, destCoords));
+          setUiFlowStage('choosing_route');
+        }
+        setToast(null);
+      } finally {
+        setIsLoadingRoutes(false);
+      }
     },
     [isDemoActive, handleStopDemo, pushToast, userLocation]
   );
 
-  const handleSelectPlace = useCallback(
-    (place: SearchPlaceResult) => {
-      handleRouteToDestination(place.coords, place.name);
+  const handleSelectRouteIndex = useCallback(
+    (idx: number) => {
+      const opt = routeOptions[idx];
+      if (!opt) return;
+      setSelectedRouteIndex(idx);
+      const destName = selectedPlace?.name || route?.destinationName || 'Điểm đến';
+      const destCoords = selectedPlace?.coords || route?.destinationCoords || opt.geometry[opt.geometry.length - 1];
+      setRoute(routeOptionToRouteData(opt, destName, destCoords));
     },
-    [handleRouteToDestination]
+    [routeOptions, selectedPlace, route]
   );
 
   const handleStartNavigation = useCallback(() => {
@@ -762,6 +836,7 @@ export const App: React.FC = () => {
     passedScenicIdsRef.current.clear();
     announcedAlertIdRef.current = null;
     setIsNavCameraFollowing(true);
+    setUiFlowStage('navigating');
     setIsNavigating(true);
     pushToast('Đã bật chế độ dẫn đường 3D', `Đích đến: ${route.destinationName}`, 'success');
   }, [route, pushToast]);
@@ -769,6 +844,10 @@ export const App: React.FC = () => {
   const handleCancelRoute = useCallback(() => {
     setIsNavigating(false);
     setIsNavCameraFollowing(true);
+    setUiFlowStage('idle');
+    setSelectedPlace(null);
+    setRouteOptions([]);
+    setSelectedRouteIndex(0);
     setRoute(null);
     setNavState(null);
     setActiveScenicAlert(null);
@@ -943,9 +1022,12 @@ export const App: React.FC = () => {
         return;
       }
       if (featureId === 'guide-search') {
-        const landmark81: GeoPoint = { lat: 10.7949, lng: 106.7218 };
-        flyTo(landmark81, 16, 0, 'fly', 800);
-        handleRouteToDestination(landmark81, 'Landmark 81, Bình Thạnh, TP.HCM');
+        handleSelectPlace({
+          id: 'guide-landmark-81',
+          name: 'Landmark 81',
+          address: '720A Điện Biên Phủ, Vinhomes Tân Cảng, Bình Thạnh, TP. Hồ Chí Minh',
+          coords: { lat: 10.7949, lng: 106.7218 },
+        });
         return;
       }
       if (scenarioId !== 'none') {
@@ -1077,13 +1159,17 @@ export const App: React.FC = () => {
         mapBaseType={settings.mapBaseType}
         resolvedTheme={resolvedTheme}
         uiTextScale={settings.uiTextScale}
+        distanceUnit={settings.distanceUnit}
         overlays={settings.overlays}
         measureState={measureState}
         userLocation={navState ? { ...navState.snappedCoords, heading: navState.headingDegrees } : userLocation}
+        selectedPlace={selectedPlace}
         photos={displayedPhotos}
         friends={displayedFriendProfiles}
         alerts={displayedAlerts}
         route={route}
+        routeOptions={routeOptions}
+        selectedRouteIndex={selectedRouteIndex}
         isNavigating={isNavigating}
         isNavCameraFollowing={isNavCameraFollowing}
         nextTurnManeuver={nextTurnManeuver}
@@ -1092,16 +1178,18 @@ export const App: React.FC = () => {
         onSelectFriend={handleSelectFriendPin}
         onSelectAlert={handleSelectAlertPin}
         onAddMeasurePoint={handleAddMeasurePoint}
+        onSelectRouteIndex={handleSelectRouteIndex}
         onUserDragMap={handleUserDragMap}
         onNavCameraFree={() => setIsNavCameraFollowing(false)}
       />
 
-      {/* Floating Header (Logo, Photon Search, Guide Pill, Layers Button, Settings Button) */}
+      {/* Floating Header (Logo, Photon/Nominatim/Goong Search, Guide Pill, Layers Button, Settings Button) */}
       <TopFloatingBar
         mapBaseType={settings.mapBaseType}
         surfaceContrast={surfaceContrast}
         overlays={settings.overlays}
         distanceUnit={settings.distanceUnit}
+        geocoding={settings.geocoding}
         userLocation={userLocation}
         activeDemoScenario={demoSandbox.activeScenario}
         isNavigating={isNavigating}
@@ -1120,9 +1208,44 @@ export const App: React.FC = () => {
         onStopDemo={handleStopDemo}
       />
 
-      {/* Route Preview Card & Live 3D Turn-by-Turn Navigation Banner */}
+      {/* Stage 1: Selected Place Detail Sheet (before clicking "Đường đi") */}
+      {uiFlowStage === 'viewing_place' && selectedPlace && !isNavigating && (
+        <PlaceDetailSheet
+          place={selectedPlace}
+          userLocation={userLocation}
+          distanceUnit={settings.distanceUnit}
+          isLoadingRoutes={isLoadingRoutes}
+          onClose={() => {
+            setSelectedPlace(null);
+            setUiFlowStage('idle');
+          }}
+          onRequestDirections={(place) => handleRouteToDestination(place.coords, place.name)}
+          onCheckInHere={() => setIsCameraOpen(true)}
+          onNotify={(title, subtitle) => pushToast(title, subtitle, 'success')}
+        />
+      )}
+
+      {/* Stage 2: Multi-Route Overview Sheet (2-3 OSRM alternatives) */}
+      {uiFlowStage === 'choosing_route' && routeOptions.length > 0 && !isNavigating && (
+        <RouteOverviewSheet
+          destinationName={selectedPlace?.name || route?.destinationName || 'Điểm đến'}
+          routes={routeOptions}
+          selectedRouteIndex={selectedRouteIndex}
+          distanceUnit={settings.distanceUnit}
+          onSelectRoute={handleSelectRouteIndex}
+          onStartNavigation={handleStartNavigation}
+          onBackToPlace={() => {
+            setRoute(null);
+            setRouteOptions([]);
+            setUiFlowStage(selectedPlace ? 'viewing_place' : 'idle');
+          }}
+          onCancel={handleCancelRoute}
+        />
+      )}
+
+      {/* Stage 3: Live 3D Turn-by-Turn Navigation Banner */}
       <NavigationBanner
-        route={route}
+        route={isNavigating ? route : null}
         navState={navState}
         isNavigating={isNavigating}
         isDemoActive={isDemoActive}

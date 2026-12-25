@@ -4,13 +4,16 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import type {
   DistanceUnit,
+  GeocodingSettings,
   GeoPoint,
   HighDpiTileConfig,
   MapBaseType,
   MapColorPaletteConfig,
   MapLabelScaleConfig,
   MapZoomConstraints,
+  ParsedVnAddress,
   RouteData,
+  RouteOption,
   RouteStep,
   RouteStepDetail,
   SearchPlaceResult,
@@ -515,64 +518,365 @@ interface PhotonFeature {
   };
 }
 
+export function normalizeVietnameseAddress(text: string): string {
+  return text
+    .replace(/Hô Chi Minh-Ville/gi, 'TP. Hồ Chí Minh')
+    .replace(/Ho Chi Minh City/gi, 'TP. Hồ Chí Minh')
+    .replace(/Thành phố Hồ Chí Minh/gi, 'TP. Hồ Chí Minh')
+    .replace(/,\s*Vietnam$/i, '')
+    .replace(/,\s*Việt Nam$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function parseVietnameseAddressQuery(rawQuery: string): ParsedVnAddress {
+  const trimmed = rawQuery.trim();
+  const match = trimmed.match(/^(\d+[a-zA-Z]?(?:\/\d+[a-zA-Z]?)*)\s+(.+)$/i);
+  if (!match) {
+    return {
+      rawQuery: trimmed,
+      houseNumber: null,
+      streetName: trimmed,
+      wardOrDistrictHint: '',
+    };
+  }
+
+  const houseNumber = match[1];
+  let rest = match[2].trim();
+  rest = rest.replace(/^(?:đường|duong|phố|pho|hẻm|hem|ngõ|ngo)\s+/i, '').trim();
+
+  let streetName = rest;
+  let wardOrDistrictHint = '';
+  const commaParts = rest.split(',').map((s) => s.trim()).filter(Boolean);
+  if (commaParts.length >= 2) {
+    streetName = commaParts[0];
+    wardOrDistrictHint = commaParts.slice(1).join(', ');
+  }
+
+  return {
+    rawQuery: trimmed,
+    houseNumber,
+    streetName,
+    wardOrDistrictHint,
+  };
+}
+
+interface NominatimItem {
+  place_id: number;
+  display_name: string;
+  name?: string;
+  lat: string;
+  lon: string;
+  boundingbox?: [string, string, string, string];
+  type?: string;
+  address?: {
+    house_number?: string;
+    road?: string;
+    quarter?: string;
+    suburb?: string;
+    neighbourhood?: string;
+    city_district?: string;
+    district?: string;
+    city?: string;
+    town?: string;
+    state?: string;
+  };
+}
+
+interface GoongPrediction {
+  place_id: string;
+  description: string;
+  structured_formatting?: {
+    main_text?: string;
+    secondary_text?: string;
+  };
+}
+
+async function fetchGoongAutocomplete(
+  query: string,
+  near: GeoPoint,
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<SearchPlaceResult[] | null> {
+  try {
+    const url = `https://rsapi.goong.io/Place/AutoComplete?api_key=${encodeURIComponent(
+      apiKey
+    )}&input=${encodeURIComponent(query)}&location=${near.lat},${near.lng}&limit=8`;
+    const res = await fetch(url, { signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { predictions?: GoongPrediction[]; status?: string };
+    if (!data.predictions || data.predictions.length === 0) return null;
+
+    return data.predictions.map((p) => ({
+      id: `goong-${p.place_id}`,
+      name: p.structured_formatting?.main_text || p.description.split(',')[0],
+      address: normalizeVietnameseAddress(
+        p.structured_formatting?.secondary_text || p.description
+      ),
+      coords: { ...near },
+      goongPlaceId: p.place_id,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveGoongPlaceCoords(
+  place: SearchPlaceResult,
+  apiKey: string
+): Promise<SearchPlaceResult> {
+  if (!place.goongPlaceId || !apiKey.trim()) return place;
+  try {
+    const url = `https://rsapi.goong.io/Place/Detail?place_id=${encodeURIComponent(
+      place.goongPlaceId
+    )}&api_key=${encodeURIComponent(apiKey.trim())}`;
+    const res = await fetch(url);
+    if (!res.ok) return place;
+    const data = (await res.json()) as {
+      result?: {
+        name?: string;
+        formatted_address?: string;
+        geometry?: { location?: { lat: number; lng: number } };
+      };
+    };
+    const loc = data.result?.geometry?.location;
+    if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) {
+      return {
+        ...place,
+        name: data.result?.name || place.name,
+        address: normalizeVietnameseAddress(data.result?.formatted_address || place.address),
+        coords: { lat: loc.lat, lng: loc.lng },
+      };
+    }
+  } catch {
+    // Fallback gracefully
+  }
+  return place;
+}
+
+function interpolateHouseCoordInBbox(
+  baseCoord: GeoPoint,
+  bbox: [string, string, string, string] | undefined,
+  houseNumber: string
+): GeoPoint {
+  if (!bbox) return baseCoord;
+  const minLat = parseFloat(bbox[0]);
+  const maxLat = parseFloat(bbox[1]);
+  const minLng = parseFloat(bbox[2]);
+  const maxLng = parseFloat(bbox[3]);
+  if (
+    !Number.isFinite(minLat) ||
+    !Number.isFinite(maxLat) ||
+    !Number.isFinite(minLng) ||
+    !Number.isFinite(maxLng)
+  ) {
+    return baseCoord;
+  }
+
+  const numVal = parseInt(houseNumber.split('/')[0], 10);
+  const ratio = Number.isFinite(numVal)
+    ? Math.max(0.12, Math.min(0.88, (numVal % 400) / 400))
+    : 0.25;
+
+  return {
+    lat: minLat + (maxLat - minLat) * ratio,
+    lng: minLng + (maxLng - minLng) * ratio,
+  };
+}
+
+/**
+ * Dual-Layer Vietnamese Geocoding:
+ * Layer 2 (optional): Goong Maps API when user enters API key in Settings.
+ * Layer 1 (free default): Parallel Nominatim VN + Photon + Multi-ward VN House-Number Interpolation.
+ */
 export async function searchPlaces(
   query: string,
   near: GeoPoint = DEFAULT_CENTER,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  geocoding?: GeocodingSettings
 ): Promise<SearchPlaceResult[]> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&lat=${near.lat}&lon=${near.lng}&limit=6`;
+  // Layer 2: Optional Goong Maps Autocomplete
+  if (geocoding?.provider === 'goong' && geocoding.goongApiKey.trim()) {
+    const goongResults = await fetchGoongAutocomplete(
+      trimmed,
+      near,
+      geocoding.goongApiKey.trim(),
+      signal
+    );
+    if (goongResults && goongResults.length > 0) {
+      return goongResults;
+    }
+  }
+
+  const parsed = parseVietnameseAddressQuery(trimmed);
+  const currentCity = 'Hồ Chí Minh';
+
+  const nomDirectUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+    trimmed
+  )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=10`;
+
+  const nomStreetUrl = parsed.houseNumber
+    ? `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+        `${parsed.streetName}, ${parsed.wardOrDistrictHint || currentCity}`
+      )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=15`
+    : null;
+
+  const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(
+    parsed.houseNumber ? parsed.streetName : trimmed
+  )}&lat=${near.lat}&lon=${near.lng}&limit=12`;
 
   try {
-    const res = await fetch(url, { signal });
-    if (!res.ok) throw new Error('Photon API error');
-    const data = (await res.json()) as { features?: PhotonFeature[] };
-    const features = data.features ?? [];
+    const [nomDirectRes, nomStreetRes, photonRes] = await Promise.allSettled([
+      fetch(nomDirectUrl, { signal }).then((r) => (r.ok ? (r.json() as Promise<NominatimItem[]>) : [])),
+      nomStreetUrl
+        ? fetch(nomStreetUrl, { signal }).then((r) =>
+            r.ok ? (r.json() as Promise<NominatimItem[]>) : []
+          )
+        : Promise.resolve([] as NominatimItem[]),
+      fetch(photonUrl, { signal }).then((r) =>
+        r.ok ? (r.json() as Promise<{ features?: PhotonFeature[] }>) : { features: [] }
+      ),
+    ]);
 
-    return features.map((f, idx) => {
+    if (signal?.aborted) return [];
+
+    const directItems = nomDirectRes.status === 'fulfilled' ? nomDirectRes.value : [];
+    const streetItems = nomStreetRes.status === 'fulfilled' ? nomStreetRes.value : [];
+    const photonFeatures =
+      photonRes.status === 'fulfilled' ? photonRes.value.features ?? [] : [];
+
+    const results: SearchPlaceResult[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Exact matches from Nominatim direct query
+    for (const item of directItems) {
+      const lat = parseFloat(item.lat);
+      const lng = parseFloat(item.lon);
+      const addr = item.address;
+      const ward = addr?.suburb || addr?.quarter || addr?.neighbourhood || '';
+      const district = addr?.city_district || addr?.district || '';
+      const city = addr?.city || addr?.town || addr?.state || '';
+      const road = addr?.road || item.name || item.display_name.split(',')[0];
+      const name = addr?.house_number ? `${addr.house_number} ${road}` : road;
+      const formattedAddr = normalizeVietnameseAddress(
+        [ward, district, city].filter(Boolean).join(', ') || item.display_name
+      );
+      const key = `${name.toLowerCase()}|${ward.toLowerCase()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        results.push({
+          id: `nom-${item.place_id}`,
+          name,
+          address: formattedAddr,
+          coords: { lat, lng },
+          category: item.type,
+          ward,
+          isInterpolated: false,
+        });
+      }
+    }
+
+    // 2. Multi-Ward VN House Number Interpolation when user typed a house number (e.g. "100 hậu giang")
+    if (parsed.houseNumber) {
+      const hasExactHouseMatch = results.some((r) =>
+        r.name.toLowerCase().startsWith(`${parsed.houseNumber!.toLowerCase()} `)
+      );
+
+      if (!hasExactHouseMatch) {
+        const wardGroups = new Map<string, NominatimItem>();
+
+        for (const sItem of [...streetItems, ...directItems]) {
+          const road = sItem.address?.road || sItem.name || '';
+          if (!road) continue;
+          const ward =
+            sItem.address?.suburb ||
+            sItem.address?.quarter ||
+            sItem.address?.neighbourhood ||
+            sItem.address?.city_district ||
+            'Khu vực trung tâm';
+          const wardKey = `${road.toLowerCase()}|${ward.toLowerCase()}`;
+          if (!wardGroups.has(wardKey)) {
+            wardGroups.set(wardKey, sItem);
+          }
+        }
+
+        const synthesized: SearchPlaceResult[] = [];
+        for (const [, sItem] of wardGroups) {
+          const baseCoord: GeoPoint = {
+            lat: parseFloat(sItem.lat),
+            lng: parseFloat(sItem.lon),
+          };
+          const interpCoord = interpolateHouseCoordInBbox(
+            baseCoord,
+            sItem.boundingbox,
+            parsed.houseNumber
+          );
+          const roadTitle = sItem.address?.road || `Đường ${parsed.streetName}`;
+          const cleanRoad = /^đường\s+/i.test(roadTitle) ? roadTitle : `Đường ${roadTitle}`;
+          const ward = sItem.address?.suburb || sItem.address?.quarter || '';
+          const district = sItem.address?.city_district || sItem.address?.district || '';
+          const city = sItem.address?.city || sItem.address?.town || sItem.address?.state || 'TP. Hồ Chí Minh';
+
+          synthesized.push({
+            id: `vn-interp-${sItem.place_id}-${parsed.houseNumber}`,
+            name: `${parsed.houseNumber} ${cleanRoad}`,
+            address: normalizeVietnameseAddress(
+              [ward, district, city].filter(Boolean).join(', ')
+            ),
+            coords: interpCoord,
+            ward,
+            isInterpolated: true,
+          });
+        }
+
+        // Sort synthesized multi-ward house numbers by distance from user (nearest first!)
+        synthesized.sort(
+          (a, b) => calculateHaversineKm(near, a.coords) - calculateHaversineKm(near, b.coords)
+        );
+        results.unshift(...synthesized.slice(0, 5));
+      }
+    }
+
+    // 3. Append unique Photon suggestions (filtered near Vietnam)
+    for (let idx = 0; idx < photonFeatures.length; idx++) {
+      const f = photonFeatures[idx];
       const p = f.properties;
       const [lng, lat] = f.geometry.coordinates;
       const name = p.name || [p.housenumber, p.street].filter(Boolean).join(' ') || 'Địa điểm';
-      const addressParts = [p.street, p.district, p.city || p.state, p.country].filter(Boolean);
-      const uniqueAddress = Array.from(new Set(addressParts)).join(', ');
-      return {
-        id: `photon-${p.osm_id ?? idx}-${lat.toFixed(4)}`,
-        name,
-        address: uniqueAddress || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-        coords: { lat, lng },
-        category: p.osm_value,
-      };
-    });
+      const addressParts = [p.street, p.district, p.city || p.state].filter(Boolean);
+      const uniqueAddress = normalizeVietnameseAddress(
+        Array.from(new Set(addressParts)).join(', ') || `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+      );
+      const key = `${name.toLowerCase()}|${uniqueAddress.toLowerCase()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        results.push({
+          id: `photon-${p.osm_id ?? idx}-${lat.toFixed(4)}`,
+          name,
+          address: uniqueAddress,
+          coords: { lat, lng },
+          category: p.osm_value,
+        });
+      }
+    }
+
+    // Sort results: prioritized synthesized house numbers stay on top, otherwise sort by nearest distance
+    const topInterpolated = results.filter((r) => r.isInterpolated);
+    const regular = results
+      .filter((r) => !r.isInterpolated)
+      .sort((a, b) => calculateHaversineKm(near, a.coords) - calculateHaversineKm(near, b.coords));
+
+    return [...topInterpolated, ...regular].slice(0, 10);
   } catch (err) {
     if ((err as Error).name === 'AbortError') return [];
-    try {
-      const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(trimmed)}&limit=6&accept-language=vi`;
-      const res = await fetch(nomUrl, { signal });
-      if (!res.ok) return [];
-      const items = (await res.json()) as Array<{
-        place_id: number;
-        display_name: string;
-        lat: string;
-        lon: string;
-        type?: string;
-      }>;
-      return items.map((item) => {
-        const parts = item.display_name.split(',').map((s) => s.trim());
-        return {
-          id: `nom-${item.place_id}`,
-          name: parts[0] || item.display_name,
-          address: parts.slice(1, 4).join(', ') || item.display_name,
-          coords: { lat: parseFloat(item.lat), lng: parseFloat(item.lon) },
-          category: item.type,
-        };
-      });
-    } catch {
-      return [];
-    }
+    return [];
   }
 }
+
+export const searchPlacesVN = searchPlaces;
 
 export async function reverseGeocode(coords: GeoPoint): Promise<string> {
   try {
@@ -848,4 +1152,233 @@ export async function fetchRoute(
       destinationCoords: end,
     };
   }
+}
+
+function parseOsrmRouteToOption(
+  rawRoute: NonNullable<OsrmResponse['routes']>[number],
+  destinationName: string,
+  idx: number
+): RouteOption {
+  const rawDetailed: RouteStepDetail[] = [];
+  let lastValidRoadName = '';
+  const roadDistanceMap = new Map<string, number>();
+
+  for (const leg of rawRoute.legs) {
+    for (const s of leg.steps) {
+      const resolvedName =
+        (s.name && s.name.trim()) ||
+        (s.ref && s.ref.trim()) ||
+        lastValidRoadName ||
+        destinationName;
+      if (resolvedName) {
+        lastValidRoadName = resolvedName;
+        if (s.name && s.name.trim()) {
+          roadDistanceMap.set(
+            s.name.trim(),
+            (roadDistanceMap.get(s.name.trim()) ?? 0) + s.distance
+          );
+        }
+      }
+
+      const stepCoords: GeoPoint[] =
+        s.geometry && s.geometry.coordinates.length > 0
+          ? s.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))
+          : [{ lat: s.maneuver.location[1], lng: s.maneuver.location[0] }];
+
+      const detail: RouteStepDetail = {
+        index: rawDetailed.length,
+        instruction: buildVietnameseInstruction(
+          s.maneuver.type,
+          s.maneuver.modifier,
+          resolvedName,
+          s.maneuver.exit
+        ),
+        roadName: resolvedName,
+        maneuverType: s.maneuver.type,
+        maneuverModifier: s.maneuver.modifier,
+        maneuverLocation: {
+          lng: s.maneuver.location[0],
+          lat: s.maneuver.location[1],
+        },
+        stepGeometry: stepCoords,
+        distanceMeters: s.distance,
+        durationSeconds: s.duration,
+      };
+
+      const prev = rawDetailed[rawDetailed.length - 1];
+      if (
+        prev &&
+        s.maneuver.type !== 'arrive' &&
+        prev.maneuverType !== 'depart' &&
+        s.distance < 20 &&
+        prev.roadName.toLowerCase() === detail.roadName.toLowerCase()
+      ) {
+        prev.distanceMeters += detail.distanceMeters;
+        prev.durationSeconds += detail.durationSeconds;
+        prev.stepGeometry = [...prev.stepGeometry, ...detail.stepGeometry.slice(1)];
+      } else {
+        rawDetailed.push(detail);
+      }
+    }
+  }
+
+  const topRoads = Array.from(roadDistanceMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(([name]) => name);
+  const summaryStreet =
+    topRoads.length > 0 ? `Qua ${topRoads.join(' & ')}` : `Hướng về ${destinationName}`;
+
+  const detailedSteps = rawDetailed.map((step, i) => ({ ...step, index: i }));
+  return {
+    id: `route-opt-${idx}-${Math.round(rawRoute.distance)}`,
+    index: idx,
+    label: 'Lối đi khác',
+    summaryStreet,
+    distanceMeters: rawRoute.distance,
+    durationSeconds: rawRoute.duration,
+    geometry: rawRoute.geometry.coordinates.map(([lng, lat]) => ({ lat, lng })),
+    coordinates: rawRoute.geometry.coordinates,
+    steps: detailedSteps,
+    isShortest: false,
+    isFastest: false,
+  };
+}
+
+function routesAreTooSimilar(a: RouteOption, b: RouteOption): boolean {
+  const distDiffRatio =
+    Math.abs(a.distanceMeters - b.distanceMeters) / Math.max(1, Math.min(a.distanceMeters, b.distanceMeters));
+  if (distDiffRatio > 0.08) return false;
+  const midA = a.geometry[Math.floor(a.geometry.length / 2)];
+  const midB = b.geometry[Math.floor(b.geometry.length / 2)];
+  if (!midA || !midB) return true;
+  return calculateHaversineKm(midA, midB) * 1000 < 55;
+}
+
+/**
+ * Fetches 2–3 OSRM driving route alternatives (with orthogonal waypoint fallback for short urban trips),
+ * sorts shortest route first (index = 0), and labels Shortest / Fastest / Alternative cleanly.
+ */
+export async function fetchMultipleRoutesOSRM(
+  start: GeoPoint,
+  end: GeoPoint,
+  destinationName: string
+): Promise<RouteOption[]> {
+  const url = `https://router.project-osrm.org/route/v1/driving/${start.lng},${start.lat};${end.lng},${end.lat}?alternatives=true&steps=true&geometries=geojson&overview=full&annotations=distance,duration`;
+
+  const options: RouteOption[] = [];
+
+  try {
+    const res = await fetch(url);
+    if (res.ok) {
+      const data = (await res.json()) as OsrmResponse;
+      if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+        data.routes.slice(0, 3).forEach((r, idx) => {
+          options.push(parseOsrmRouteToOption(r, destinationName, idx));
+        });
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // If OSRM returned only 1 route, request 1 orthogonal-offset (~150m) waypoint route for comparison
+  if (options.length === 1) {
+    try {
+      const midLat = (start.lat + end.lat) / 2;
+      const midLng = (start.lng + end.lng) / 2;
+      const dLat = end.lat - start.lat;
+      const dLng = end.lng - start.lng;
+      const norm = Math.hypot(dLat, dLng) || 1;
+      const offsetDeg = 0.0014; // ~150m
+      const viaLat = midLat + (-dLng / norm) * offsetDeg;
+      const viaLng = midLng + (dLat / norm) * offsetDeg;
+
+      const altUrl = `https://router.project-osrm.org/route/v1/driving/${start.lng},${start.lat};${viaLng},${viaLat};${end.lng},${end.lat}?steps=true&geometries=geojson&overview=full&annotations=distance,duration`;
+      const altRes = await fetch(altUrl);
+      if (altRes.ok) {
+        const altData = (await altRes.json()) as OsrmResponse;
+        if (altData.code === 'Ok' && altData.routes && altData.routes[0]) {
+          const candidate = parseOsrmRouteToOption(altData.routes[0], destinationName, 1);
+          if (
+            !routesAreTooSimilar(options[0], candidate) &&
+            candidate.distanceMeters <= options[0].distanceMeters * 1.65
+          ) {
+            options.push(candidate);
+          }
+        }
+      }
+    } catch {
+      // Ignore optional alternative failure
+    }
+  }
+
+  if (options.length === 0) {
+    const fallback = await fetchRoute(start, end, destinationName);
+    options.push({
+      id: `route-fallback-0`,
+      index: 0,
+      label: 'Ngắn nhất',
+      summaryStreet: `Hướng về ${destinationName}`,
+      distanceMeters: fallback.distanceMeters,
+      durationSeconds: fallback.durationSeconds,
+      geometry: fallback.coordinates.map(([lng, lat]) => ({ lat, lng })),
+      coordinates: fallback.coordinates,
+      steps: fallback.detailedSteps ?? [],
+      isShortest: true,
+      isFastest: true,
+    });
+  }
+
+  // Sort shortest distance first (index = 0)
+  options.sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+  let minDuration = Infinity;
+  let fastestIdx = 0;
+  options.forEach((opt, i) => {
+    if (opt.durationSeconds < minDuration) {
+      minDuration = opt.durationSeconds;
+      fastestIdx = i;
+    }
+  });
+
+  return options.slice(0, 3).map((opt, i) => {
+    const isShortest = i === 0;
+    const isFastest = i === fastestIdx;
+    let label = 'Lối đi khác';
+    if (isShortest) label = 'Ngắn nhất';
+    else if (isFastest) label = 'Nhanh nhất';
+
+    return {
+      ...opt,
+      index: i,
+      id: `route-opt-${i}-${Math.round(opt.distanceMeters)}`,
+      isShortest,
+      isFastest,
+      label,
+    };
+  });
+}
+
+export function routeOptionToRouteData(
+  opt: RouteOption,
+  destinationName: string,
+  destinationCoords: GeoPoint
+): RouteData {
+  return {
+    coordinates: opt.coordinates,
+    distanceMeters: opt.distanceMeters,
+    durationSeconds: opt.durationSeconds,
+    steps: opt.steps.map((s) => ({
+      instruction: s.instruction,
+      distance: s.distanceMeters,
+      name: s.roadName,
+      maneuverType: s.maneuverType,
+      maneuverModifier: s.maneuverModifier,
+      coords: s.maneuverLocation,
+    })),
+    detailedSteps: opt.steps,
+    destinationName,
+    destinationCoords,
+  };
 }

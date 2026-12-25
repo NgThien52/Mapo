@@ -17,6 +17,7 @@ const KEY_DISTANCE_KM = 'mapo_total_distance_km_v1';
 const KEY_USER_IDENTITY = 'mapo_user_identity_v1';
 const KEY_REAL_FRIENDS = 'mapo_real_friends_v1';
 const KEY_UI_TEXT_SCALE = 'mapo_ui_text_scale';
+const KEY_GEOCODING_API = 'mapo_geocoding_settings_v1';
 
 const LEGACY_MOCK_IDS = new Set([
   'photo-hcm-1',
@@ -37,6 +38,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   distanceUnit: 'metric',
   uiTextScale: 'standard',
+  geocoding: {
+    provider: 'free_hybrid',
+    goongApiKey: '',
+  },
   soundEnabled: true,
   userName: 'Mapo Explorer',
   userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
@@ -249,12 +254,23 @@ export function loadSettings(): AppSettings {
     const uiTextScale =
       parsed.uiTextScale === 'large' || storedTextScale === 'large' ? 'large' : 'standard';
 
+    let geocoding = { ...DEFAULT_SETTINGS.geocoding, ...(parsed.geocoding ?? {}) };
+    try {
+      const geoRaw = localStorage.getItem(KEY_GEOCODING_API);
+      if (geoRaw) {
+        geocoding = { ...geocoding, ...(JSON.parse(geoRaw) as Partial<AppSettings['geocoding']>) };
+      }
+    } catch {
+      // Ignore
+    }
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       themeMode,
       mapBaseType,
       uiTextScale,
+      geocoding,
       overlays: {
         ...DEFAULT_SETTINGS.overlays,
         ...(parsed.overlays ?? {}),
@@ -269,6 +285,7 @@ export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(KEY_SETTINGS, JSON.stringify(settings));
     localStorage.setItem(KEY_UI_TEXT_SCALE, settings.uiTextScale);
+    localStorage.setItem(KEY_GEOCODING_API, JSON.stringify(settings.geocoding));
   } catch {
     // Ignore
   }

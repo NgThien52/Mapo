@@ -2,6 +2,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import React, { useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import type {
+  DistanceUnit,
   FriendProfile,
   GeoPoint,
   MapBaseType,
@@ -10,10 +11,14 @@ import type {
   PhotoCheckIn,
   RoadAlert,
   RouteData,
+  RouteOption,
+  SearchPlaceResult,
   UiTextScaleMode,
 } from '../types/mapo';
 import {
   clearMapTextSizeCache,
+  formatDistance,
+  formatDuration,
   getFallbackOsmStyleSpec,
   getMapStyleSpec,
   getZoomConstraints,
@@ -38,13 +43,17 @@ interface MapCanvasProps {
   mapBaseType: MapBaseType;
   resolvedTheme: 'light' | 'dark';
   uiTextScale: UiTextScaleMode;
+  distanceUnit: DistanceUnit;
   overlays: MapOverlaysState;
   measureState: MeasureState;
   userLocation: GeoPoint;
+  selectedPlace: SearchPlaceResult | null;
   photos: PhotoCheckIn[];
   friends: FriendProfile[];
   alerts: RoadAlert[];
   route: RouteData | null;
+  routeOptions: RouteOption[];
+  selectedRouteIndex: number;
   isNavigating: boolean;
   isNavCameraFollowing: boolean;
   nextTurnManeuver?: { coords: GeoPoint; heading: number } | null;
@@ -53,12 +62,17 @@ interface MapCanvasProps {
   onSelectFriend: (friend: FriendProfile) => void;
   onSelectAlert: (alert: RoadAlert) => void;
   onAddMeasurePoint: (lngLat: [number, number]) => void;
+  onSelectRouteIndex?: (index: number) => void;
   onUserDragMap?: () => void;
   onNavCameraFree?: () => void;
 }
 
 const TRAFFIC_SOURCE_ID = 'mapo-traffic-source';
 const TRAFFIC_LAYER_ID = 'mapo-traffic-layer';
+
+const ALT_ROUTES_SOURCE_ID = 'mapo-alt-routes-source';
+const ALT_ROUTES_CASING_LAYER_ID = 'mapo-alt-routes-casing';
+const ALT_ROUTES_LINE_LAYER_ID = 'mapo-alt-routes-line';
 
 const ROUTE_SOURCE_ID = 'mapo-route-source';
 const ROUTE_CASING_LAYER_ID = 'mapo-route-casing';
@@ -73,13 +87,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   mapBaseType,
   resolvedTheme,
   uiTextScale,
+  distanceUnit,
   overlays,
   measureState,
   userLocation,
+  selectedPlace,
   photos,
   friends,
   alerts,
   route,
+  routeOptions,
+  selectedRouteIndex,
   isNavigating,
   isNavCameraFollowing,
   nextTurnManeuver,
@@ -88,6 +106,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectFriend,
   onSelectAlert,
   onAddMeasurePoint,
+  onSelectRouteIndex,
   onUserDragMap,
   onNavCameraFree,
 }) => {
@@ -103,16 +122,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const uiTextScaleRef = useRef<UiTextScaleMode>(uiTextScale);
   const isGradingAppliedRef = useRef<string | null>(null);
   const routeRef = useRef<RouteData | null>(route);
+  const routeOptionsRef = useRef<RouteOption[]>(routeOptions);
+  const selectedRouteIndexRef = useRef<number>(selectedRouteIndex);
   const overlaysRef = useRef<MapOverlaysState>(overlays);
   const measureRef = useRef<MeasureState>(measureState);
   const onAddMeasurePointRef = useRef(onAddMeasurePoint);
+  const onSelectRouteIndexRef = useRef(onSelectRouteIndex);
   const onUserDragMapRef = useRef(onUserDragMap);
   const onNavCameraFreeRef = useRef(onNavCameraFree);
   const isNavigatingRef = useRef(isNavigating);
   const fallbackAppliedRef = useRef<boolean>(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const selectedPlaceMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const routePillMarkersRef = useRef<maplibregl.Marker[]>([]);
   const turnArrowMarkerRef = useRef<maplibregl.Marker | null>(null);
   const photoMarkersRef = useRef<maplibregl.Marker[]>([]);
   const friendMarkersRef = useRef<maplibregl.Marker[]>([]);
@@ -123,9 +147,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   uiTextScaleRef.current = uiTextScale;
   gradingKeyRef.current = gradingKey;
   routeRef.current = route;
+  routeOptionsRef.current = routeOptions;
+  selectedRouteIndexRef.current = selectedRouteIndex;
   overlaysRef.current = overlays;
   measureRef.current = measureState;
   onAddMeasurePointRef.current = onAddMeasurePoint;
+  onSelectRouteIndexRef.current = onSelectRouteIndex;
   onUserDragMapRef.current = onUserDragMap;
   onNavCameraFreeRef.current = onNavCameraFree;
   isNavigatingRef.current = isNavigating;
@@ -165,9 +192,76 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   };
 
-  const syncRouteLayer = (map: maplibregl.Map, currentRoute: RouteData | null) => {
+  const syncRouteLayer = (
+    map: maplibregl.Map,
+    currentRoute: RouteData | null,
+    allOptions: RouteOption[],
+    activeIndex: number
+  ) => {
     if (!map.isStyleLoaded()) return;
 
+    // 1. Alternative (non-selected) routes drawn beneath active route
+    const altFeatures: GeoJSON.Feature[] = !isNavigatingRef.current
+      ? allOptions
+          .filter((opt) => opt.index !== activeIndex)
+          .map((opt) => ({
+            type: 'Feature',
+            properties: { routeIndex: opt.index },
+            geometry: {
+              type: 'LineString',
+              coordinates: opt.coordinates,
+            },
+          }))
+      : [];
+
+    const altGeojson: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: altFeatures,
+    };
+
+    const existingAltSource = map.getSource(ALT_ROUTES_SOURCE_ID) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (existingAltSource) {
+      existingAltSource.setData(altGeojson);
+    } else {
+      map.addSource(ALT_ROUTES_SOURCE_ID, {
+        type: 'geojson',
+        data: altGeojson,
+      });
+
+      map.addLayer({
+        id: ALT_ROUTES_CASING_LAYER_ID,
+        type: 'line',
+        source: ALT_ROUTES_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#64748B',
+          'line-width': 8,
+          'line-opacity': 0.75,
+        },
+      });
+
+      map.addLayer({
+        id: ALT_ROUTES_LINE_LAYER_ID,
+        type: 'line',
+        source: ALT_ROUTES_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#94A3B8',
+          'line-width': 5,
+          'line-opacity': 0.85,
+        },
+      });
+    }
+
+    // 2. Active selected route drawn on top in bold electric sky blue
     const geojson: GeoJSON.FeatureCollection = currentRoute
       ? {
           type: 'FeatureCollection',
@@ -207,7 +301,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         paint: {
           'line-color': '#0369A1',
           'line-width': 10,
-          'line-opacity': 0.9,
+          'line-opacity': 0.92,
         },
       });
 
@@ -221,7 +315,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         },
         paint: {
           'line-color': '#0EA5E9',
-          'line-width': 5.5,
+          'line-width': 6,
           'line-opacity': 1,
         },
       });
@@ -344,7 +438,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     map.on('style.load', () => {
       applyGradingOnce();
       syncTrafficLayer(map, overlaysRef.current.traffic);
-      syncRouteLayer(map, routeRef.current);
+      syncRouteLayer(
+        map,
+        routeRef.current,
+        routeOptionsRef.current,
+        selectedRouteIndexRef.current
+      );
       syncMeasureLayer(map, measureRef.current);
     });
 
@@ -357,6 +456,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     map.on('click', (e) => {
       if (measureRef.current.active) {
         onAddMeasurePointRef.current([e.lngLat.lng, e.lngLat.lat]);
+        return;
+      }
+      if (!isNavigatingRef.current && map.getLayer(ALT_ROUTES_LINE_LAYER_ID)) {
+        const hits = map.queryRenderedFeatures(e.point, {
+          layers: [ALT_ROUTES_LINE_LAYER_ID, ALT_ROUTES_CASING_LAYER_ID],
+        });
+        if (hits.length > 0) {
+          const idx = hits[0].properties?.routeIndex;
+          if (typeof idx === 'number') {
+            onSelectRouteIndexRef.current?.(idx);
+          }
+        }
       }
     });
 
@@ -401,7 +512,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => {
       resizeObserver?.disconnect();
       userMarkerRef.current?.remove();
+      selectedPlaceMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
+      routePillMarkersRef.current.forEach((m) => m.remove());
       turnArrowMarkerRef.current?.remove();
       photoMarkersRef.current.forEach((m) => m.remove());
       friendMarkersRef.current.forEach((m) => m.remove());
@@ -578,13 +691,42 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   }, [cameraTarget]);
 
-  // Draw / update OSRM route & destination marker
+  // Render prominent Selected Place Red Pin when viewing a searched place
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    selectedPlaceMarkerRef.current?.remove();
+    selectedPlaceMarkerRef.current = null;
+
+    if (!selectedPlace || isNavigating) return;
+
+    const rootEl = document.createElement('div');
+    const innerEl = document.createElement('div');
+    innerEl.className = 'flex flex-col items-center';
+    innerEl.innerHTML = `
+      <div style="background:#FF5A36;color:#FFFFFF;font-size:12px;font-weight:800;padding:4px 10px;border-radius:9999px;box-shadow:0 6px 16px rgba(255,90,54,0.45);margin-bottom:4px;white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis;border:2px solid #FFFFFF;">
+        ${selectedPlace.name}
+      </div>
+      <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 6px 10px rgba(15,23,42,0.35));">
+        <path d="M17 1C8.163 1 1 8.163 1 17C1 28.5 17 41 17 41C17 41 33 28.5 33 17C33 8.163 25.837 1 17 1Z" fill="#FF5A36" stroke="#FFFFFF" stroke-width="2.5"/>
+        <circle cx="17" cy="17" r="6" fill="#FFFFFF"/>
+      </svg>
+    `;
+    rootEl.appendChild(innerEl);
+
+    selectedPlaceMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
+      .setLngLat([selectedPlace.coords.lng, selectedPlace.coords.lat])
+      .addTo(map);
+  }, [selectedPlace, isNavigating]);
+
+  // Draw / update OSRM primary + alternative routes, clickable route pills & destination marker
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const apply = () => {
-      syncRouteLayer(map, route);
+      syncRouteLayer(map, route, routeOptions, selectedRouteIndex);
     };
 
     if (map.isStyleLoaded()) {
@@ -595,34 +737,72 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     destMarkerRef.current?.remove();
     destMarkerRef.current = null;
+    routePillMarkersRef.current.forEach((m) => m.remove());
+    routePillMarkersRef.current = [];
 
     if (route && route.coordinates.length > 0) {
-      const rootEl = document.createElement('div');
-      const innerEl = document.createElement('div');
-      innerEl.className = 'flex flex-col items-center';
-      innerEl.innerHTML = `
-        <div style="background:#FF5A36;color:white;font-size:11px;font-weight:700;padding:3px 9px;border-radius:9999px;box-shadow:0 4px 12px rgba(255,90,54,0.45);margin-bottom:4px;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis;">
-          ${route.destinationName}
-        </div>
-        <div style="width:18px;height:18px;border-radius:9999px;background:#FF5A36;border:3px solid white;box-shadow:0 4px 12px rgba(15,23,42,0.4);"></div>
-      `;
-      rootEl.appendChild(innerEl);
-      destMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
-        .setLngLat([route.destinationCoords.lng, route.destinationCoords.lat])
-        .addTo(map);
+      if (!selectedPlace || isNavigating) {
+        const rootEl = document.createElement('div');
+        const innerEl = document.createElement('div');
+        innerEl.className = 'flex flex-col items-center';
+        innerEl.innerHTML = `
+          <div style="background:#FF5A36;color:white;font-size:12px;font-weight:700;padding:3px 10px;border-radius:9999px;box-shadow:0 4px 12px rgba(255,90,54,0.45);margin-bottom:4px;white-space:nowrap;max-width:170px;overflow:hidden;text-overflow:ellipsis;">
+            ${route.destinationName}
+          </div>
+          <div style="width:18px;height:18px;border-radius:9999px;background:#FF5A36;border:3px solid white;box-shadow:0 4px 12px rgba(15,23,42,0.4);"></div>
+        `;
+        rootEl.appendChild(innerEl);
+        destMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
+          .setLngLat([route.destinationCoords.lng, route.destinationCoords.lat])
+          .addTo(map);
+      }
+
+      // Clickable midpoint pill badges for each route option when choosing route
+      if (!isNavigating && routeOptions.length > 0) {
+        routeOptions.forEach((opt) => {
+          const midPt = opt.geometry[Math.floor(opt.geometry.length / 2)];
+          if (!midPt) return;
+
+          const isSelected = opt.index === selectedRouteIndex;
+          const rootEl = document.createElement('div');
+          const innerEl = document.createElement('button');
+          innerEl.type = 'button';
+          innerEl.style.cssText = isSelected
+            ? 'background:#0EA5E9;color:#FFFFFF;font-size:12px;font-weight:800;padding:4px 10px;border-radius:9999px;border:2px solid #FFFFFF;box-shadow:0 6px 16px rgba(14,165,233,0.45);white-space:nowrap;cursor:pointer;'
+            : 'background:rgba(255,255,255,0.95);color:#334155;font-size:11px;font-weight:800;padding:3px 9px;border-radius:9999px;border:1.5px solid #94A3B8;box-shadow:0 4px 12px rgba(15,23,42,0.22);white-space:nowrap;cursor:pointer;';
+          const tag = opt.isShortest ? ' • Ngắn nhất' : '';
+          innerEl.textContent = `${formatDistance(opt.distanceMeters, distanceUnit)} • ${formatDuration(opt.durationSeconds)}${tag}`;
+          innerEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            onSelectRouteIndexRef.current?.(opt.index);
+          });
+          rootEl.appendChild(innerEl);
+
+          const pillMarker = new maplibregl.Marker({ element: rootEl, anchor: 'center' })
+            .setLngLat([midPt.lng, midPt.lat])
+            .addTo(map);
+          routePillMarkersRef.current.push(pillMarker);
+        });
+      }
 
       if (!isNavigating) {
         const bounds = new maplibregl.LngLatBounds();
-        route.coordinates.forEach(([lng, lat]) => bounds.extend([lng, lat]));
+        if (routeOptions.length > 0) {
+          routeOptions.forEach((opt) =>
+            opt.coordinates.forEach(([lng, lat]) => bounds.extend([lng, lat]))
+          );
+        } else {
+          route.coordinates.forEach(([lng, lat]) => bounds.extend([lng, lat]));
+        }
         map.fitBounds(bounds, {
-          padding: { top: 120, bottom: 250, left: 48, right: 48 },
-          maxZoom: 15.8,
-          duration: 850,
+          padding: { top: 120, bottom: 290, left: 48, right: 48 },
+          maxZoom: 16.5,
+          duration: 800,
         });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route]);
+  }, [route, routeOptions, selectedRouteIndex, isNavigating, distanceUnit]);
 
   // Render Locket-style Instant Photo Check-In Markers (controlled by overlays.photoPins)
   useEffect(() => {

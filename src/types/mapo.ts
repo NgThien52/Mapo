@@ -236,12 +236,43 @@ export interface MeasureState {
   totalDistanceMeters: number;
 }
 
+export type UiFlowStage = 'idle' | 'viewing_place' | 'choosing_route' | 'navigating';
+
+export interface RouteOption {
+  id: string;
+  index: number;
+  label: string;
+  summaryStreet: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  geometry: GeoPoint[];
+  coordinates: [number, number][];
+  steps: RouteStepDetail[];
+  isShortest: boolean;
+  isFastest: boolean;
+}
+
+export interface ParsedVnAddress {
+  rawQuery: string;
+  houseNumber: string | null;
+  streetName: string;
+  wardOrDistrictHint: string;
+}
+
+export interface GeocodingSettings {
+  provider: 'free_hybrid' | 'goong';
+  goongApiKey: string;
+}
+
 export interface SearchPlaceResult {
   id: string;
   name: string;
   address: string;
   coords: GeoPoint;
   category?: string;
+  isInterpolated?: boolean;
+  goongPlaceId?: string;
+  ward?: string;
 }
 
 export interface PhotoComment {
@@ -259,6 +290,7 @@ export interface AppSettings {
   overlays: MapOverlaysState;
   distanceUnit: DistanceUnit;
   uiTextScale: UiTextScaleMode;
+  geocoding: GeocodingSettings;
   soundEnabled: boolean;
   userName: string;
   userAvatar: string;
