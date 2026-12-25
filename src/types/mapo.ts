@@ -63,7 +63,24 @@ export interface RoadAlert {
   coords: GeoPoint;
 }
 
-export type MapStyleMode = 'light' | 'dark' | 'satellite';
+export type MapBaseType = 'default' | 'satellite' | 'terrain';
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type DistanceUnit = 'metric' | 'imperial';
+
+export interface MapOverlaysState {
+  traffic: boolean;
+  photoPins: boolean;
+  friendRadar: boolean;
+  scenicAlerts: boolean;
+}
+
+export interface MeasureState {
+  active: boolean;
+  points: [number, number][];
+  totalDistanceMeters: number;
+}
 
 export interface SearchPlaceResult {
   id: string;
@@ -83,7 +100,10 @@ export interface PhotoComment {
 }
 
 export interface AppSettings {
-  mapStyle: MapStyleMode;
+  themeMode: ThemeMode;
+  mapBaseType: MapBaseType;
+  overlays: MapOverlaysState;
+  distanceUnit: DistanceUnit;
   soundEnabled: boolean;
   userName: string;
   userAvatar: string;

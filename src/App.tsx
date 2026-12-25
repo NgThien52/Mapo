@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { Bell, Camera, CheckCircle2, Sparkles, X } from 'lucide-react';
+import { Bell, Camera, CheckCircle2, Sparkles, Square, X } from 'lucide-react';
 import { MapCanvas, type CameraTarget } from './components/MapCanvas';
 import { TopFloatingBar } from './components/TopFloatingBar';
 import { NavigationHUD } from './components/NavigationHUD';
@@ -10,6 +10,9 @@ import { CameraCheckInModal } from './components/CameraCheckInModal';
 import { PhotoStoryModal } from './components/PhotoStoryModal';
 import { FriendRadarSheet } from './components/FriendRadarSheet';
 import { TravelTimelineSheet } from './components/TravelTimelineSheet';
+import { MapLayersSheet } from './components/MapLayersSheet';
+import { SettingsModal } from './components/SettingsModal';
+import { MeasureToolBar } from './components/MeasureToolBar';
 import {
   INITIAL_FRIENDS,
   INITIAL_PHOTOS,
@@ -18,6 +21,7 @@ import {
 import {
   calculateBearing,
   calculateHaversineKm,
+  calculatePolylineDistanceMeters,
   DEFAULT_CENTER,
   fetchRoute,
   getCurrentPosition,
@@ -39,7 +43,9 @@ import type {
   AppSettings,
   FriendProfile,
   GeoPoint,
-  MapStyleMode,
+  MapBaseType,
+  MapOverlaysState,
+  MeasureState,
   PhotoCheckIn,
   PhotoComment,
   RoadAlert,
@@ -51,6 +57,12 @@ import type {
 export const App: React.FC = () => {
   const [showSplash, setShowSplash] = useState(true);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+
   const [userLocation, setUserLocation] = useState<GeoPoint>(DEFAULT_CENTER);
   const [isLocating, setIsLocating] = useState(false);
 
@@ -71,11 +83,19 @@ export const App: React.FC = () => {
   const [isDemoActive, setIsDemoActive] = useState(false);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
-  // Modals & Sheets state
+  // Modals, Sheets & Map Tools state
+  const [isLayersOpen, setIsLayersOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [isFriendsOpen, setIsFriendsOpen] = useState(false);
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
   const [selectedPhotoId, setSelectedPhotoId] = useState<string | null>(null);
+
+  const [measureState, setMeasureState] = useState<MeasureState>({
+    active: false,
+    points: [],
+    totalDistanceMeters: 0,
+  });
 
   const [toast, setToast] = useState<ToastNotification | null>(null);
 
@@ -85,6 +105,33 @@ export const App: React.FC = () => {
   const lastNavPointRef = useRef<GeoPoint | null>(null);
 
   const selectedPhoto = photos.find((p) => p.id === selectedPhotoId) ?? null;
+
+  // Listen to OS prefers-color-scheme changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  const resolvedTheme: 'light' | 'dark' = useMemo(() => {
+    if (settings.themeMode === 'system') {
+      return systemPrefersDark ? 'dark' : 'light';
+    }
+    return settings.themeMode;
+  }, [settings.themeMode, systemPrefersDark]);
+
+  // Sync Tailwind dark class & persist settings
+  useEffect(() => {
+    const root = document.documentElement;
+    if (resolvedTheme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    saveSettings(settings);
+  }, [resolvedTheme, settings]);
 
   const pushToast = useCallback(
     (
@@ -119,17 +166,6 @@ export const App: React.FC = () => {
       id: Date.now() + Math.random(),
     });
   }, []);
-
-  // Sync Dark mode class with mapStyle
-  useEffect(() => {
-    const root = document.documentElement;
-    if (settings.mapStyle === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    saveSettings(settings);
-  }, [settings]);
 
   // Initial Boot: OTA Updater + IndexedDB load + GPS check + Splash dismiss
   useEffect(() => {
@@ -182,12 +218,24 @@ export const App: React.FC = () => {
         setSelectedPhotoId(null);
         return true;
       }
+      if (isSettingsOpen) {
+        setIsSettingsOpen(false);
+        return true;
+      }
+      if (isLayersOpen) {
+        setIsLayersOpen(false);
+        return true;
+      }
       if (isFriendsOpen) {
         setIsFriendsOpen(false);
         return true;
       }
       if (isTimelineOpen) {
         setIsTimelineOpen(false);
+        return true;
+      }
+      if (measureState.active) {
+        setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
         return true;
       }
       if (isDemoActive) {
@@ -232,7 +280,18 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       listenerHandle?.remove();
     };
-  }, [isCameraOpen, selectedPhotoId, isFriendsOpen, isTimelineOpen, isDemoActive, isNavigating, route]);
+  }, [
+    isCameraOpen,
+    selectedPhotoId,
+    isSettingsOpen,
+    isLayersOpen,
+    isFriendsOpen,
+    isTimelineOpen,
+    measureState.active,
+    isDemoActive,
+    isNavigating,
+    route,
+  ]);
 
   // Real GPS Watch when navigating (non-Demo mode)
   useEffect(() => {
@@ -251,7 +310,8 @@ export const App: React.FC = () => {
         setUserLocation((prev) => {
           const movedKm = calculateHaversineKm(prev, nextCoords);
           const heading =
-            nextCoords.heading ?? (movedKm > 0.005 ? calculateBearing(prev, nextCoords) : prev.heading);
+            nextCoords.heading ??
+            (movedKm > 0.005 ? calculateBearing(prev, nextCoords) : prev.heading);
           if (movedKm > 0.01 && movedKm < 2) {
             setTotalDistanceKm((d) => {
               const updated = d + movedKm;
@@ -281,14 +341,78 @@ export const App: React.FC = () => {
       if (distKm <= 0.25) {
         triggeredAlertsRef.current.add(alert.id);
         setActiveAlert(alert);
-        playSoftAlertChime();
+        if (settings.soundEnabled) {
+          playSoftAlertChime();
+        }
         break;
       }
     }
-  }, [userLocation, isNavigating, roadAlerts]);
+  }, [userLocation, isNavigating, roadAlerts, settings.soundEnabled]);
 
-  const handleChangeMapStyle = useCallback((mode: MapStyleMode) => {
-    setSettings((prev) => ({ ...prev, mapStyle: mode }));
+  const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleSelectBaseType = useCallback((mapBaseType: MapBaseType) => {
+    setSettings((prev) => ({ ...prev, mapBaseType }));
+  }, []);
+
+  const handleToggleOverlay = useCallback((key: keyof MapOverlaysState) => {
+    setSettings((prev) => ({
+      ...prev,
+      overlays: {
+        ...prev.overlays,
+        [key]: !prev.overlays[key],
+      },
+    }));
+  }, []);
+
+  // Measure Tool Handlers
+  const handleStartMeasure = useCallback(() => {
+    setMeasureState((prev) => ({
+      active: true,
+      points: prev.active ? prev.points : [],
+      totalDistanceMeters: prev.active ? prev.totalDistanceMeters : 0,
+    }));
+    pushToast(
+      'Đã bật công cụ đo khoảng cách 📏',
+      'Chạm nhiều điểm liên tiếp trên bản đồ để đo.'
+    );
+  }, [pushToast]);
+
+  const handleAddMeasurePoint = useCallback((lngLat: [number, number]) => {
+    setMeasureState((prev) => {
+      if (!prev.active) return prev;
+      const points = [...prev.points, lngLat];
+      return {
+        active: true,
+        points,
+        totalDistanceMeters: calculatePolylineDistanceMeters(points),
+      };
+    });
+  }, []);
+
+  const handleUndoMeasurePoint = useCallback(() => {
+    setMeasureState((prev) => {
+      const points = prev.points.slice(0, -1);
+      return {
+        ...prev,
+        points,
+        totalDistanceMeters: calculatePolylineDistanceMeters(points),
+      };
+    });
+  }, []);
+
+  const handleClearMeasurePoints = useCallback(() => {
+    setMeasureState((prev) => ({
+      ...prev,
+      points: [],
+      totalDistanceMeters: 0,
+    }));
+  }, []);
+
+  const handleCloseMeasure = useCallback(() => {
+    setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
   }, []);
 
   const handleRecenterGps = useCallback(async () => {
@@ -298,7 +422,10 @@ export const App: React.FC = () => {
       setUserLocation(gps.coords);
       flyTo(gps.coords, 15.2);
       if (gps.isFallback) {
-        pushToast('Đã định vị mặc định tại TP.HCM', 'Cấp quyền GPS để cập nhật vị trí chính xác hơn.');
+        pushToast(
+          'Đã định vị mặc định tại TP.HCM',
+          'Cấp quyền GPS để cập nhật vị trí chính xác hơn.'
+        );
       } else {
         pushToast('Đã cập nhật vị trí GPS của bạn', undefined, 'success');
       }
@@ -313,6 +440,7 @@ export const App: React.FC = () => {
         demoEngineRef.current?.stop();
         setIsDemoActive(false);
       }
+      setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
       setIsNavigating(false);
       setActiveStepIndex(0);
       setActiveAlert(null);
@@ -372,7 +500,9 @@ export const App: React.FC = () => {
 
     setIsFriendsOpen(false);
     setIsTimelineOpen(false);
+    setIsLayersOpen(false);
     setSelectedPhotoId(null);
+    setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
     triggeredAlertsRef.current.clear();
     lastNavPointRef.current = null;
 
@@ -539,7 +669,10 @@ export const App: React.FC = () => {
     <div className="relative w-full h-[100dvh] overflow-hidden bg-mapo-bgLight dark:bg-mapo-bgDark">
       {/* Full-Viewport MapLibre GL Canvas */}
       <MapCanvas
-        mapStyle={settings.mapStyle}
+        mapBaseType={settings.mapBaseType}
+        resolvedTheme={resolvedTheme}
+        overlays={settings.overlays}
+        measureState={measureState}
         userLocation={userLocation}
         photos={photos}
         friends={friends}
@@ -550,18 +683,38 @@ export const App: React.FC = () => {
         onSelectPhoto={handleSelectPhotoPin}
         onSelectFriend={handleSelectFriendPin}
         onSelectAlert={handleSelectAlertPin}
+        onAddMeasurePoint={handleAddMeasurePoint}
       />
 
-      {/* Floating Header (Logo, Photon Search, Map Style, Demo Mode) */}
+      {/* Floating Header (Logo, Photon Search, Layers Button, Settings Button) */}
       <TopFloatingBar
-        mapStyle={settings.mapStyle}
-        onChangeMapStyle={handleChangeMapStyle}
+        mapBaseType={settings.mapBaseType}
+        overlays={settings.overlays}
+        distanceUnit={settings.distanceUnit}
         userLocation={userLocation}
-        onSelectPlace={handleSelectPlace}
         isDemoActive={isDemoActive}
-        onToggleDemo={handleToggleDemo}
         isNavigating={isNavigating}
+        onSelectPlace={handleSelectPlace}
+        onOpenLayers={() => setIsLayersOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
       />
+
+      {/* Compact Floating Demo Status Pill (when Demo is active outside Navigation HUD) */}
+      {isDemoActive && !isNavigating && (
+        <div className="fixed top-[72px] left-1/2 -translate-x-1/2 z-30 animate-fadeIn">
+          <button
+            type="button"
+            onClick={handleStopDemo}
+            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-mapo-alert text-white text-xs font-extrabold shadow-lg shadow-orange-500/30 border border-white/30"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-mapo-accent" />
+            <span>Demo Mode đang chạy</span>
+            <span className="inline-flex items-center gap-1 bg-white/20 px-2 py-0.5 rounded-full text-[10px]">
+              <Square className="w-2.5 h-2.5 fill-current" /> Dừng
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Route Preview Card & Live 3D Navigation HUD */}
       <NavigationHUD
@@ -575,6 +728,15 @@ export const App: React.FC = () => {
         onCancelRoute={handleCancelRoute}
         onDismissAlert={() => setActiveAlert(null)}
         onStopDemo={handleStopDemo}
+      />
+
+      {/* Interactive Distance Measure ToolBar */}
+      <MeasureToolBar
+        measureState={measureState}
+        distanceUnit={settings.distanceUnit}
+        onUndoLastPoint={handleUndoMeasurePoint}
+        onClearPoints={handleClearMeasurePoints}
+        onCloseMeasure={handleCloseMeasure}
       />
 
       {/* Interactive Toast Banner */}
@@ -663,6 +825,28 @@ export const App: React.FC = () => {
         onOpenCamera={() => setIsCameraOpen(true)}
         onOpenTimeline={() => setIsTimelineOpen(true)}
         onRecenterGps={handleRecenterGps}
+      />
+
+      {/* Google Maps-style Map Layers Sheet */}
+      <MapLayersSheet
+        isOpen={isLayersOpen}
+        mapBaseType={settings.mapBaseType}
+        overlays={settings.overlays}
+        isMeasuring={measureState.active}
+        onClose={() => setIsLayersOpen(false)}
+        onSelectBaseType={handleSelectBaseType}
+        onToggleOverlay={handleToggleOverlay}
+        onStartMeasure={handleStartMeasure}
+      />
+
+      {/* App Settings Modal (Theme, Demo Mode, Distance Unit, OTA) */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        settings={settings}
+        isDemoActive={isDemoActive}
+        onClose={() => setIsSettingsOpen(false)}
+        onUpdateSettings={handleUpdateSettings}
+        onToggleDemo={handleToggleDemo}
       />
 
       {/* Locket-style Instant Camera Check-in Modal */}

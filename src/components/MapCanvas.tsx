@@ -3,12 +3,18 @@ import maplibregl from 'maplibre-gl';
 import type {
   FriendProfile,
   GeoPoint,
-  MapStyleMode,
+  MapBaseType,
+  MapOverlaysState,
+  MeasureState,
   PhotoCheckIn,
   RoadAlert,
   RouteData,
 } from '../types/mapo';
-import { getMapStyleSpec } from '../services/mapService';
+import {
+  getFallbackOsmStyleSpec,
+  getMapStyleSpec,
+  GOOGLE_TRAFFIC_TILES,
+} from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
 
@@ -21,7 +27,10 @@ export interface CameraTarget {
 }
 
 interface MapCanvasProps {
-  mapStyle: MapStyleMode;
+  mapBaseType: MapBaseType;
+  resolvedTheme: 'light' | 'dark';
+  overlays: MapOverlaysState;
+  measureState: MeasureState;
   userLocation: GeoPoint;
   photos: PhotoCheckIn[];
   friends: FriendProfile[];
@@ -32,14 +41,26 @@ interface MapCanvasProps {
   onSelectPhoto: (photo: PhotoCheckIn) => void;
   onSelectFriend: (friend: FriendProfile) => void;
   onSelectAlert: (alert: RoadAlert) => void;
+  onAddMeasurePoint: (lngLat: [number, number]) => void;
 }
+
+const TRAFFIC_SOURCE_ID = 'mapo-traffic-source';
+const TRAFFIC_LAYER_ID = 'mapo-traffic-layer';
 
 const ROUTE_SOURCE_ID = 'mapo-route-source';
 const ROUTE_CASING_LAYER_ID = 'mapo-route-casing';
 const ROUTE_LINE_LAYER_ID = 'mapo-route-line';
 
+const MEASURE_LINE_SOURCE_ID = 'mapo-measure-line-source';
+const MEASURE_LINE_LAYER_ID = 'mapo-measure-line-layer';
+const MEASURE_POINTS_SOURCE_ID = 'mapo-measure-points-source';
+const MEASURE_POINTS_LAYER_ID = 'mapo-measure-points-layer';
+
 export const MapCanvas: React.FC<MapCanvasProps> = ({
-  mapStyle,
+  mapBaseType,
+  resolvedTheme,
+  overlays,
+  measureState,
   userLocation,
   photos,
   friends,
@@ -50,11 +71,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectPhoto,
   onSelectFriend,
   onSelectAlert,
+  onAddMeasurePoint,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const styleRef = useRef<MapStyleMode>(mapStyle);
+
+  const styleKey = `${mapBaseType}:${mapBaseType === 'default' ? resolvedTheme : 'fixed'}`;
+  const styleKeyRef = useRef<string>(styleKey);
+  const baseTypeRef = useRef<MapBaseType>(mapBaseType);
   const routeRef = useRef<RouteData | null>(route);
+  const overlaysRef = useRef<MapOverlaysState>(overlays);
+  const measureRef = useRef<MeasureState>(measureState);
+  const onAddMeasurePointRef = useRef(onAddMeasurePoint);
+  const fallbackAppliedRef = useRef<boolean>(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
@@ -62,7 +91,46 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const friendMarkersRef = useRef<maplibregl.Marker[]>([]);
   const alertMarkersRef = useRef<maplibregl.Marker[]>([]);
 
+  baseTypeRef.current = mapBaseType;
   routeRef.current = route;
+  overlaysRef.current = overlays;
+  measureRef.current = measureState;
+  onAddMeasurePointRef.current = onAddMeasurePoint;
+
+  const syncTrafficLayer = (map: maplibregl.Map, enabled: boolean) => {
+    if (!map.isStyleLoaded()) return;
+
+    const hasLayer = Boolean(map.getLayer(TRAFFIC_LAYER_ID));
+    if (enabled) {
+      if (!map.getSource(TRAFFIC_SOURCE_ID)) {
+        map.addSource(TRAFFIC_SOURCE_ID, {
+          type: 'raster',
+          tiles: GOOGLE_TRAFFIC_TILES,
+          tileSize: 256,
+          maxzoom: 20,
+        });
+      }
+      if (!hasLayer) {
+        const beforeId = map.getLayer(ROUTE_CASING_LAYER_ID) ? ROUTE_CASING_LAYER_ID : undefined;
+        map.addLayer(
+          {
+            id: TRAFFIC_LAYER_ID,
+            type: 'raster',
+            source: TRAFFIC_SOURCE_ID,
+            paint: {
+              'raster-opacity': 0.9,
+              'raster-fade-duration': 120,
+            },
+          },
+          beforeId
+        );
+      } else {
+        map.setLayoutProperty(TRAFFIC_LAYER_ID, 'visibility', 'visible');
+      }
+    } else if (hasLayer) {
+      map.setLayoutProperty(TRAFFIC_LAYER_ID, 'visibility', 'none');
+    }
+  };
 
   const syncRouteLayer = (map: maplibregl.Map, currentRoute: RouteData | null) => {
     if (!map.isStyleLoaded()) return;
@@ -127,24 +195,132 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   };
 
-  // Initialize MapLibre GL map once
+  const syncMeasureLayer = (map: maplibregl.Map, measure: MeasureState) => {
+    if (!map.isStyleLoaded()) return;
+
+    const lineGeojson: GeoJSON.FeatureCollection =
+      measure.active && measure.points.length >= 2
+        ? {
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: {
+                  type: 'LineString',
+                  coordinates: measure.points,
+                },
+              },
+            ],
+          }
+        : { type: 'FeatureCollection', features: [] };
+
+    const pointsGeojson: GeoJSON.FeatureCollection =
+      measure.active && measure.points.length > 0
+        ? {
+            type: 'FeatureCollection',
+            features: measure.points.map((coord, idx) => ({
+              type: 'Feature',
+              properties: { index: idx + 1 },
+              geometry: {
+                type: 'Point',
+                coordinates: coord,
+              },
+            })),
+          }
+        : { type: 'FeatureCollection', features: [] };
+
+    const lineSource = map.getSource(MEASURE_LINE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+    if (lineSource) {
+      lineSource.setData(lineGeojson);
+    } else {
+      map.addSource(MEASURE_LINE_SOURCE_ID, {
+        type: 'geojson',
+        data: lineGeojson,
+      });
+      map.addLayer({
+        id: MEASURE_LINE_LAYER_ID,
+        type: 'line',
+        source: MEASURE_LINE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#FF5A36',
+          'line-width': 4,
+          'line-dasharray': [2.2, 1.8],
+        },
+      });
+    }
+
+    const ptsSource = map.getSource(MEASURE_POINTS_SOURCE_ID) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (ptsSource) {
+      ptsSource.setData(pointsGeojson);
+    } else {
+      map.addSource(MEASURE_POINTS_SOURCE_ID, {
+        type: 'geojson',
+        data: pointsGeojson,
+      });
+      map.addLayer({
+        id: MEASURE_POINTS_LAYER_ID,
+        type: 'circle',
+        source: MEASURE_POINTS_SOURCE_ID,
+        paint: {
+          'circle-radius': 6.5,
+          'circle-color': '#FFFFFF',
+          'circle-stroke-color': '#FF5A36',
+          'circle-stroke-width': 3,
+        },
+      });
+    }
+  };
+
+  // Initialize MapLibre GL map once with 60fps performance options
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: getMapStyleSpec(mapStyle),
+      style: getMapStyleSpec(mapBaseType, resolvedTheme),
       center: [userLocation.lng, userLocation.lat],
       zoom: 13.6,
       pitch: 0,
       bearing: 0,
+      antialias: true,
+      fadeDuration: 120,
+      maxTileCacheSize: 250,
       attributionControl: false,
     });
 
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
 
     map.on('style.load', () => {
+      syncTrafficLayer(map, overlaysRef.current.traffic);
       syncRouteLayer(map, routeRef.current);
+      syncMeasureLayer(map, measureRef.current);
+    });
+
+    map.on('click', (e) => {
+      if (measureRef.current.active) {
+        onAddMeasurePointRef.current([e.lngLat.lng, e.lngLat.lat]);
+      }
+    });
+
+    map.on('error', (e) => {
+      const errMsg = e?.error?.message || '';
+      if (
+        !fallbackAppliedRef.current &&
+        baseTypeRef.current === 'default' &&
+        (errMsg.includes('openfreemap') ||
+          errMsg.includes('Failed to fetch') ||
+          errMsg.includes('AJAXError'))
+      ) {
+        fallbackAppliedRef.current = true;
+        map.setStyle(getFallbackOsmStyleSpec(), { diff: false });
+      }
     });
 
     mapRef.current = map;
@@ -161,13 +337,37 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch map style mode
+  // Switch map base style (or Default Light/Dark vector theme) while preserving all overlays & routes
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || styleRef.current === mapStyle) return;
-    styleRef.current = mapStyle;
-    map.setStyle(getMapStyleSpec(mapStyle), { diff: false });
-  }, [mapStyle]);
+    if (!map || styleKeyRef.current === styleKey) return;
+    styleKeyRef.current = styleKey;
+    fallbackAppliedRef.current = false;
+    map.setStyle(getMapStyleSpec(mapBaseType, resolvedTheme), { diff: false });
+  }, [styleKey, mapBaseType, resolvedTheme]);
+
+  // Toggle Google Traffic Overlay dynamically
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (map.isStyleLoaded()) {
+      syncTrafficLayer(map, overlays.traffic);
+    } else {
+      map.once('style.load', () => syncTrafficLayer(map, overlays.traffic));
+    }
+  }, [overlays.traffic]);
+
+  // Sync Distance Measure Tool layers & cursor
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = measureState.active ? 'crosshair' : '';
+    if (map.isStyleLoaded()) {
+      syncMeasureLayer(map, measureState);
+    } else {
+      map.once('style.load', () => syncMeasureLayer(map, measureState));
+    }
+  }, [measureState]);
 
   // Update User GPS marker (pulse radar or 3D navigation arrow)
   useEffect(() => {
@@ -200,7 +400,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       markerEl.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
     }
 
-    // Smooth camera tracking in Navigation mode
     if (isNavigating) {
       map.easeTo({
         center: [userLocation.lng, userLocation.lat],
@@ -284,13 +483,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route]);
 
-  // Render Locket-style Instant Photo Check-In Markers
+  // Render Locket-style Instant Photo Check-In Markers (controlled by overlays.photoPins)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     photoMarkersRef.current.forEach((m) => m.remove());
     photoMarkersRef.current = [];
+
+    if (!overlays.photoPins) return;
 
     photos.forEach((photo) => {
       const mood = MOOD_META[photo.mood];
@@ -323,6 +524,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       el.appendChild(tip);
 
       el.addEventListener('click', (e) => {
+        if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectPhoto(photo);
       });
@@ -332,15 +534,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         .addTo(map);
       photoMarkersRef.current.push(marker);
     });
-  }, [photos, onSelectPhoto]);
+  }, [photos, overlays.photoPins, onSelectPhoto]);
 
-  // Render Friend Radar Markers
+  // Render Friend Radar Markers (controlled by overlays.friendRadar)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     friendMarkersRef.current.forEach((m) => m.remove());
     friendMarkersRef.current = [];
+
+    if (!overlays.friendRadar) return;
 
     friends.forEach((friend) => {
       const el = document.createElement('div');
@@ -362,6 +566,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       el.appendChild(avatarWrap);
 
       el.addEventListener('click', (e) => {
+        if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectFriend(friend);
       });
@@ -371,15 +576,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         .addTo(map);
       friendMarkersRef.current.push(marker);
     });
-  }, [friends, onSelectFriend]);
+  }, [friends, overlays.friendRadar, onSelectFriend]);
 
-  // Render Road Alert Markers
+  // Render Road Alert & Scenic Spot Markers (controlled by overlays.scenicAlerts)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     alertMarkersRef.current.forEach((m) => m.remove());
     alertMarkersRef.current = [];
+
+    if (!overlays.scenicAlerts) return;
 
     alerts.forEach((alert) => {
       const el = document.createElement('div');
@@ -397,6 +604,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       el.title = alert.title;
 
       el.addEventListener('click', (e) => {
+        if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectAlert(alert);
       });
@@ -406,12 +614,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         .addTo(map);
       alertMarkersRef.current.push(marker);
     });
-  }, [alerts, onSelectAlert]);
+  }, [alerts, overlays.scenicAlerts, onSelectAlert]);
 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 w-full h-[100dvh] z-0"
+      className={`fixed inset-0 w-full h-[100dvh] z-0 ${
+        mapBaseType === 'satellite' ? 'mapo-satellite-enhance' : ''
+      }`}
       aria-label="Bản đồ du lịch Mapo"
     />
   );

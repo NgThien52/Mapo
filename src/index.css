@@ -41,6 +41,10 @@
   right: 8px !important;
 }
 
+.mapo-satellite-enhance .maplibregl-canvas {
+  filter: brightness(1.05) saturate(1.08);
+}
+
 /* Custom User GPS Pulse Marker */
 .mapo-user-marker {
   position: relative;

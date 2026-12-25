@@ -10,7 +10,15 @@ const KEY_COMMENTS = 'mapo_comments_v1';
 const KEY_DISTANCE_KM = 'mapo_total_distance_km_v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  mapStyle: 'light',
+  themeMode: 'system',
+  mapBaseType: 'default',
+  overlays: {
+    traffic: false,
+    photoPins: true,
+    friendRadar: true,
+    scenicAlerts: true,
+  },
+  distanceUnit: 'metric',
   soundEnabled: true,
   userName: 'Bạn (Mapo Explorer)',
   userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
@@ -78,7 +86,6 @@ export async function saveAllPhotos(photos: PhotoCheckIn[]): Promise<void> {
     });
   } catch {
     try {
-      // Keep recent 15 in localStorage fallback to stay well below quota
       localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(photos.slice(0, 15)));
     } catch {
       // Ignore quota errors gracefully
@@ -110,7 +117,28 @@ export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(KEY_SETTINGS);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+    const parsed = JSON.parse(raw) as Partial<AppSettings> & { mapStyle?: string };
+
+    // Seamless migration from legacy mapStyle key if present
+    let themeMode = parsed.themeMode ?? DEFAULT_SETTINGS.themeMode;
+    let mapBaseType = parsed.mapBaseType ?? DEFAULT_SETTINGS.mapBaseType;
+    if (!parsed.themeMode && parsed.mapStyle === 'dark') {
+      themeMode = 'dark';
+    }
+    if (!parsed.mapBaseType && parsed.mapStyle === 'satellite') {
+      mapBaseType = 'satellite';
+    }
+
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      themeMode,
+      mapBaseType,
+      overlays: {
+        ...DEFAULT_SETTINGS.overlays,
+        ...(parsed.overlays ?? {}),
+      },
+    };
   } catch {
     return DEFAULT_SETTINGS;
   }

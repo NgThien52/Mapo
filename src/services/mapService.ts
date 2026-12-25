@@ -1,97 +1,101 @@
 import type { StyleSpecification } from 'maplibre-gl';
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
-import type { GeoPoint, MapStyleMode, RouteData, RouteStep, SearchPlaceResult } from '../types/mapo';
+import type {
+  DistanceUnit,
+  GeoPoint,
+  MapBaseType,
+  RouteData,
+  RouteStep,
+  SearchPlaceResult,
+} from '../types/mapo';
 
 export const DEFAULT_CENTER: GeoPoint = {
   lat: 10.7769,
   lng: 106.7009,
 };
 
-export function getMapStyleSpec(mode: MapStyleMode): StyleSpecification {
-  if (mode === 'dark') {
+export const GOOGLE_TRAFFIC_TILES = [
+  'https://mt0.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
+  'https://mt1.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
+  'https://mt2.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
+  'https://mt3.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
+];
+
+export function getMapStyleSpec(
+  baseType: MapBaseType,
+  resolvedTheme: 'light' | 'dark'
+): string | StyleSpecification {
+  if (baseType === 'satellite') {
     return {
       version: 8,
-      name: 'Mapo Dark Gray',
+      name: 'Mapo Satellite Hybrid',
       sources: {
-        esriDarkBase: {
+        googleSatellite: {
           type: 'raster',
           tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+            'https://mt0.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt1.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt2.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt3.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
           ],
           tileSize: 256,
-          attribution: 'Tiles © Esri — Dark Gray Canvas',
-        },
-        esriDarkLabels: {
-          type: 'raster',
-          tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          ],
-          tileSize: 256,
+          maxzoom: 20,
+          attribution: '© Google Hybrid Satellite',
         },
       },
       layers: [
         {
-          id: 'esri-dark-base-layer',
+          id: 'google-satellite-layer',
           type: 'raster',
-          source: 'esriDarkBase',
+          source: 'googleSatellite',
           minzoom: 0,
-          maxzoom: 19,
-        },
-        {
-          id: 'esri-dark-labels-layer',
-          type: 'raster',
-          source: 'esriDarkLabels',
-          minzoom: 0,
-          maxzoom: 19,
+          maxzoom: 20,
         },
       ],
     };
   }
 
-  if (mode === 'satellite') {
+  if (baseType === 'terrain') {
     return {
       version: 8,
-      name: 'Mapo Satellite',
+      name: 'Mapo Terrain',
       sources: {
-        esriSatellite: {
+        googleTerrain: {
           type: 'raster',
           tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            'https://mt0.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt1.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt2.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt3.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
           ],
           tileSize: 256,
-          attribution: 'Tiles © Esri — World Imagery',
-        },
-        esriLabels: {
-          type: 'raster',
-          tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-          ],
-          tileSize: 256,
+          maxzoom: 20,
+          attribution: '© Google Terrain',
         },
       },
       layers: [
         {
-          id: 'esri-satellite-layer',
+          id: 'google-terrain-layer',
           type: 'raster',
-          source: 'esriSatellite',
+          source: 'googleTerrain',
           minzoom: 0,
-          maxzoom: 19,
-        },
-        {
-          id: 'esri-labels-layer',
-          type: 'raster',
-          source: 'esriLabels',
-          minzoom: 0,
-          maxzoom: 19,
+          maxzoom: 20,
         },
       ],
     };
   }
 
+  // Default Vector Style (OpenFreeMap Bright / Fiord)
+  return resolvedTheme === 'dark'
+    ? 'https://tiles.openfreemap.org/styles/fiord'
+    : 'https://tiles.openfreemap.org/styles/bright';
+}
+
+export function getFallbackOsmStyleSpec(): StyleSpecification {
   return {
     version: 8,
-    name: 'Mapo OpenStreetMap Light',
+    name: 'OpenStreetMap Fallback',
     sources: {
       osmRaster: {
         type: 'raster',
@@ -127,6 +131,17 @@ export function calculateHaversineKm(a: GeoPoint, b: GeoPoint): number {
   return R * c;
 }
 
+export function calculatePolylineDistanceMeters(points: [number, number][]): number {
+  if (points.length < 2) return 0;
+  let totalKm = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const [lng1, lat1] = points[i];
+    const [lng2, lat2] = points[i + 1];
+    totalKm += calculateHaversineKm({ lat: lat1, lng: lng1 }, { lat: lat2, lng: lng2 });
+  }
+  return totalKm * 1000;
+}
+
 export function calculateBearing(a: GeoPoint, b: GeoPoint): number {
   const lat1 = (a.lat * Math.PI) / 180;
   const lat2 = (b.lat * Math.PI) / 180;
@@ -138,9 +153,18 @@ export function calculateBearing(a: GeoPoint, b: GeoPoint): number {
   return (brng + 360) % 360;
 }
 
-export function formatDistance(meters: number): string {
+export function formatDistance(meters: number, unit: DistanceUnit = 'metric'): string {
+  if (unit === 'imperial') {
+    const feet = meters * 3.28084;
+    if (feet < 1000) {
+      return `${Math.max(10, Math.round(feet))} ft`;
+    }
+    const miles = meters / 1609.344;
+    return miles >= 10 ? `${miles.toFixed(1)} mi` : `${miles.toFixed(2)} mi`;
+  }
+
   if (meters < 1000) {
-    return `${Math.max(10, Math.round(meters / 10) * 10)} m`;
+    return `${Math.max(1, Math.round(meters))} m`;
   }
   const km = meters / 1000;
   return km >= 10 ? `${km.toFixed(1)} km` : `${km.toFixed(2)} km`;
@@ -247,7 +271,6 @@ export async function searchPlaces(
     });
   } catch (err) {
     if ((err as Error).name === 'AbortError') return [];
-    // Fallback to Nominatim search
     try {
       const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(trimmed)}&limit=6&accept-language=vi`;
       const res = await fetch(nomUrl, { signal });
@@ -425,7 +448,6 @@ export async function fetchRoute(
       destinationCoords: end,
     };
   } catch {
-    // Graceful interpolated fallback route if OSRM is unreachable
     const distKm = calculateHaversineKm(start, end);
     const stepsCount = 24;
     const coords: [number, number][] = [];
