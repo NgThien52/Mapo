@@ -1,6 +1,6 @@
 import { DEMO_FRIEND_CHECKIN } from '../data/mockSocialData';
 import type { GeoPoint, PhotoCheckIn, RoadAlert, RouteData } from '../types/mapo';
-import { calculateBearing, fetchRoute } from './mapService';
+import { calculateBearing, calculateHaversineKm, fetchRoute } from './mapService';
 
 export const DEMO_ORIGIN: GeoPoint = {
   lat: 10.7798,
@@ -30,24 +30,53 @@ const FALLBACK_DEMO_COORDS: [number, number][] = [
   [106.7336, 10.8038],
 ];
 
-function densifyPolyline(coords: [number, number][], segmentsPerEdge = 12): [number, number][] {
-  if (coords.length < 2) return coords;
-  const result: [number, number][] = [];
+function buildCumulativeDistances(coords: [number, number][]): number[] {
+  const cum: number[] = [0];
   for (let i = 0; i < coords.length - 1; i++) {
-    const [lng1, lat1] = coords[i];
-    const [lng2, lat2] = coords[i + 1];
-    for (let s = 0; s < segmentsPerEdge; s++) {
-      const t = s / segmentsPerEdge;
-      result.push([lng1 + (lng2 - lng1) * t, lat1 + (lat2 - lat1) * t]);
+    const a: GeoPoint = { lng: coords[i][0], lat: coords[i][1] };
+    const b: GeoPoint = { lng: coords[i + 1][0], lat: coords[i + 1][1] };
+    cum.push(cum[i] + calculateHaversineKm(a, b) * 1000);
+  }
+  return cum;
+}
+
+function samplePointAtDistance(
+  coords: [number, number][],
+  cumulative: number[],
+  targetMeters: number
+): { point: GeoPoint; heading: number } {
+  const total = cumulative[cumulative.length - 1];
+  const clamped = Math.max(0, Math.min(total, targetMeters));
+
+  for (let i = 0; i < cumulative.length - 1; i++) {
+    if (clamped >= cumulative[i] && clamped <= cumulative[i + 1]) {
+      const segLen = Math.max(0.001, cumulative[i + 1] - cumulative[i]);
+      const t = (clamped - cumulative[i]) / segLen;
+      const a: GeoPoint = { lng: coords[i][0], lat: coords[i][1] };
+      const b: GeoPoint = { lng: coords[i + 1][0], lat: coords[i + 1][1] };
+      return {
+        point: {
+          lat: a.lat + (b.lat - a.lat) * t,
+          lng: a.lng + (b.lng - a.lng) * t,
+        },
+        heading: calculateBearing(a, b),
+      };
     }
   }
-  result.push(coords[coords.length - 1]);
-  return result;
+
+  const last = coords[coords.length - 1];
+  const prev = coords[Math.max(0, coords.length - 2)];
+  return {
+    point: { lng: last[0], lat: last[1] },
+    heading: calculateBearing({ lng: prev[0], lat: prev[1] }, { lng: last[0], lat: last[1] }),
+  };
 }
 
 export function playSoftAlertChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -74,17 +103,15 @@ export function playSoftAlertChime(): void {
 }
 
 export interface DemoEngineCallbacks {
-  onRouteReady: (route: RouteData) => void;
+  onRouteReady: (route: RouteData, routeScenicAlert: RoadAlert) => void;
   onPositionUpdate: (pos: GeoPoint, speedKmh: number, progress: number) => void;
   onFriendCheckIn: (photo: PhotoCheckIn) => void;
-  onAlertTriggered: (alert: RoadAlert) => void;
   onCompleted: () => void;
 }
 
 export class DemoEngine {
   private moveIntervalId: number | null = null;
   private friendTimeoutId: number | null = null;
-  private alertTimeoutId: number | null = null;
   private running = false;
 
   async start(callbacks: DemoEngineCallbacks): Promise<void> {
@@ -132,60 +159,88 @@ export class DemoEngine {
 
     if (!this.running) return;
 
-    callbacks.onRouteReady(route);
+    const coords = route.coordinates;
+    const cumulative = buildCumulativeDistances(coords);
+    const totalLengthMeters = cumulative[cumulative.length - 1];
 
-    const smoothPath = densifyPolyline(route.coordinates, 10);
-    let idx = 0;
-    const total = smoothPath.length;
+    // Place scenic sunset waypoint directly ON the OSRM route (~28% along route)
+    // so route-offset countdown triggers at 300m ahead and auto-dismisses once passed (< 15m)!
+    const scenicOffset = Math.min(totalLengthMeters * 0.3, Math.max(420, totalLengthMeters * 0.18));
+    const scenicSample = samplePointAtDistance(coords, cumulative, scenicOffset);
+    const routeScenicAlert: RoadAlert = {
+      id: `alert-demo-sunset-${Date.now()}`,
+      type: 'scenic_spot',
+      title: 'Góc ngắm hoàng hôn cực đẹp',
+      description: 'Góc nhìn toàn cảnh sông Sài Gòn & trung tâm Quận 1 cực chill để check-in!',
+      coords: scenicSample.point,
+    };
+
+    // Collect maneuver locations for realistic deceleration within 80m of intersections
+    const maneuverPoints: GeoPoint[] = (route.detailedSteps ?? [])
+      .filter((s) => s.maneuverType !== 'depart')
+      .map((s) => s.maneuverLocation);
+
+    callbacks.onRouteReady(route, routeScenicAlert);
+
+    let traveledMeters = 0;
+    const tickMs = 200;
 
     // Emit initial point
-    const first = smoothPath[0];
-    const second = smoothPath[Math.min(1, total - 1)];
-    const initialHeading = calculateBearing(
-      { lat: first[1], lng: first[0] },
-      { lat: second[1], lng: second[0] }
-    );
+    const startSample = samplePointAtDistance(coords, cumulative, 0);
     callbacks.onPositionUpdate(
-      { lat: first[1], lng: first[0], heading: initialHeading, speed: 38 },
-      38,
+      { ...startSample.point, heading: startSample.heading, speed: 32 },
+      32,
       0
     );
 
-    // Move marker smoothly along OSRM route
+    // Move smoothly along exact OSRM polyline vertices with intersection slowdown (25 km/h within 80m)
     this.moveIntervalId = window.setInterval(() => {
       if (!this.running) return;
-      idx += 1;
-      if (idx >= total) {
+
+      const currentSample = samplePointAtDistance(coords, cumulative, traveledMeters);
+
+      // Check proximity to any upcoming intersection maneuver
+      let nearIntersection = false;
+      for (const mp of maneuverPoints) {
+        if (calculateHaversineKm(currentSample.point, mp) * 1000 <= 80) {
+          nearIntersection = true;
+          break;
+        }
+      }
+
+      // Smooth speed: 25 km/h near intersections, 34-42 km/h on straight roads
+      const baseSpeed = nearIntersection ? 25 : 37 + Math.sin(traveledMeters * 0.015) * 4;
+      const speedKmh = Math.round(baseSpeed);
+
+      // Visual simulation factor (~2.2x real time so trip is engaging yet easy to observe turns)
+      const stepMeters = ((speedKmh / 3.6) * (tickMs / 1000)) * 2.2;
+      traveledMeters += stepMeters;
+
+      if (traveledMeters >= totalLengthMeters) {
+        const endSample = samplePointAtDistance(coords, cumulative, totalLengthMeters);
+        callbacks.onPositionUpdate(
+          { ...endSample.point, heading: endSample.heading, speed: 0 },
+          0,
+          1
+        );
         this.stop();
         callbacks.onCompleted();
         return;
       }
 
-      const prev = smoothPath[idx - 1];
-      const curr = smoothPath[idx];
-      const heading = calculateBearing(
-        { lat: prev[1], lng: prev[0] },
-        { lat: curr[1], lng: curr[0] }
-      );
-
-      // Realistic speed curve between 35 and 52 km/h
-      const wave = Math.sin(idx * 0.22) * 6 + Math.cos(idx * 0.09) * 2.5;
-      const speedKmh = Math.round(Math.min(52, Math.max(35, 43.5 + wave)));
-      const progress = idx / (total - 1);
-
+      const nextSample = samplePointAtDistance(coords, cumulative, traveledMeters);
       callbacks.onPositionUpdate(
         {
-          lat: curr[1],
-          lng: curr[0],
-          heading,
+          ...nextSample.point,
+          heading: nextSample.heading,
           speed: speedKmh,
         },
         speedKmh,
-        progress
+        traveledMeters / Math.max(1, totalLengthMeters)
       );
-    }, 180);
+    }, tickMs);
 
-    // At 4 seconds: Friend posts a new check-in photo nearby
+    // At 4.5 seconds: Friend posts a new check-in photo nearby
     this.friendTimeoutId = window.setTimeout(() => {
       if (!this.running) return;
       playSoftAlertChime();
@@ -194,20 +249,7 @@ export class DemoEngine {
         id: `photo-demo-${Date.now()}`,
         timestamp: Date.now(),
       });
-    }, 4000);
-
-    // At 8 seconds: Sunset scenic spot alert 200m ahead
-    this.alertTimeoutId = window.setTimeout(() => {
-      if (!this.running) return;
-      playSoftAlertChime();
-      callbacks.onAlertTriggered({
-        id: `alert-demo-sunset-${Date.now()}`,
-        type: 'scenic_spot',
-        title: 'Phía trước 200m có góc ngắm hoàng hôn đẹp',
-        description: 'Góc nhìn toàn cảnh sông Sài Gòn & Cầu Ba Son cực đẹp để check-in nhanh!',
-        coords: { lat: 10.7826, lng: 106.7112 },
-      });
-    }, 8000);
+    }, 4500);
   }
 
   stop(): void {
@@ -219,10 +261,6 @@ export class DemoEngine {
     if (this.friendTimeoutId !== null) {
       clearTimeout(this.friendTimeoutId);
       this.friendTimeoutId = null;
-    }
-    if (this.alertTimeoutId !== null) {
-      clearTimeout(this.alertTimeoutId);
-      this.alertTimeoutId = null;
     }
   }
 }

@@ -94,13 +94,54 @@ export interface RouteStep {
   coords?: GeoPoint;
 }
 
+export interface RouteStepDetail {
+  index: number;
+  instruction: string;
+  roadName: string;
+  maneuverType: string;
+  maneuverModifier?: string;
+  maneuverLocation: GeoPoint;
+  stepGeometry: GeoPoint[];
+  distanceMeters: number;
+  durationSeconds: number;
+}
+
 export interface RouteData {
   coordinates: [number, number][];
   distanceMeters: number;
   durationSeconds: number;
   steps: RouteStep[];
+  detailedSteps?: RouteStepDetail[];
   destinationName: string;
   destinationCoords: GeoPoint;
+}
+
+export interface ActiveNavigationState {
+  currentStepIndex: number;
+  currentStep: RouteStepDetail;
+  nextStep: RouteStepDetail | null;
+  distanceToManeuverMeters: number;
+  remainingTotalDistanceMeters: number;
+  remainingTotalDurationSeconds: number;
+  routeOffsetMeters: number;
+  snappedCoords: GeoPoint;
+  headingDegrees: number;
+  isOffRoute: boolean;
+}
+
+export interface ScenicWaypointAlert {
+  id: string;
+  type: 'camera' | 'traffic' | 'scenic_spot';
+  title: string;
+  description: string;
+  coords: GeoPoint;
+  routeOffsetMeters: number;
+  distanceAheadMeters: number;
+}
+
+export interface NavigationCameraState {
+  isFollowing: boolean;
+  userZoomLevel: number;
 }
 
 export interface RoadAlert {

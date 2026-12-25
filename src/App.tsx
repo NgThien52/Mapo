@@ -4,7 +4,7 @@ import { App as CapApp } from '@capacitor/app';
 import { Bell, Camera, CheckCircle2, Sparkles, Square, X } from 'lucide-react';
 import { MapCanvas, type CameraTarget } from './components/MapCanvas';
 import { TopFloatingBar } from './components/TopFloatingBar';
-import { NavigationHUD } from './components/NavigationHUD';
+import { NavigationBanner } from './components/NavigationBanner';
 import { BottomDock } from './components/BottomDock';
 import { CameraCheckInModal } from './components/CameraCheckInModal';
 import { PhotoStoryModal } from './components/PhotoStoryModal';
@@ -54,9 +54,15 @@ import {
   subscribeSocialSync,
   updateUserIdentity,
 } from './services/socialSyncService';
+import {
+  computeNavigationProgress,
+  evaluateScenicAlertOnRoute,
+  projectAlertsOntoRoute,
+} from './services/navigationEngine';
 import { DemoEngine, playSoftAlertChime } from './services/demoEngine';
 import { initOtaUpdater } from './services/otaService';
 import type {
+  ActiveNavigationState,
   AppSettings,
   FriendConnection,
   FriendProfile,
@@ -68,6 +74,7 @@ import type {
   PhotoComment,
   RoadAlert,
   RouteData,
+  ScenicWaypointAlert,
   SearchPlaceResult,
   SurfaceContrastMode,
   ToastNotification,
@@ -105,9 +112,10 @@ export const App: React.FC = () => {
 
   const [route, setRoute] = useState<RouteData | null>(null);
   const [isNavigating, setIsNavigating] = useState(false);
+  const [isNavCameraFollowing, setIsNavCameraFollowing] = useState(true);
   const [speedKmh, setSpeedKmh] = useState(0);
-  const [activeStepIndex, setActiveStepIndex] = useState(0);
-  const [activeAlert, setActiveAlert] = useState<RoadAlert | null>(null);
+  const [navState, setNavState] = useState<ActiveNavigationState | null>(null);
+  const [activeScenicAlert, setActiveScenicAlert] = useState<ScenicWaypointAlert | null>(null);
 
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
@@ -130,8 +138,12 @@ export const App: React.FC = () => {
 
   const demoEngineRef = useRef<DemoEngine | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const triggeredAlertsRef = useRef<Set<string>>(new Set());
+  const passedScenicIdsRef = useRef<Set<string>>(new Set());
+  const announcedAlertIdRef = useRef<string | null>(null);
+  const offRouteSinceRef = useRef<number | null>(null);
+  const reroutingRef = useRef<boolean>(false);
   const lastNavPointRef = useRef<GeoPoint | null>(null);
+  const currentStepIndexRef = useRef<number>(0);
   const isNavigatingRef = useRef(isNavigating);
   const isDemoActiveRef = useRef(isDemoActive);
   const isCenteredRef = useRef(locationState.isCentered);
@@ -167,6 +179,28 @@ export const App: React.FC = () => {
     () => (isDemoActive ? demoAlerts : []),
     [isDemoActive, demoAlerts]
   );
+
+  // Project scenic/road alerts onto the active OSRM route centerline (within 60m corridor)
+  const projectedRouteAlerts = useMemo(() => {
+    if (!route || displayedAlerts.length === 0) return [];
+    return projectAlertsOntoRoute(route, displayedAlerts, 60);
+  }, [route, displayedAlerts]);
+
+  // Compute next turn arrow position & heading for MapCanvas
+  const nextTurnManeuver = useMemo(() => {
+    if (!isNavigating || !navState) return null;
+    const step = navState.nextStep || navState.currentStep;
+    if (!step || step.maneuverType === 'arrive') return null;
+    const geom = step.stepGeometry;
+    const heading =
+      geom.length >= 2
+        ? calculateBearing(geom[0], geom[Math.min(1, geom.length - 1)])
+        : navState.headingDegrees;
+    return {
+      coords: step.maneuverLocation,
+      heading,
+    };
+  }, [isNavigating, navState]);
 
   const selectedPhoto = displayedPhotos.find((p) => p.id === selectedPhotoId) ?? null;
 
@@ -231,12 +265,14 @@ export const App: React.FC = () => {
       zoom = 15.2,
       pitch = 0,
       mode: 'fly' | 'ease' = 'fly',
-      duration = 800
+      duration = 800,
+      bearing?: number
     ) => {
       setCameraTarget({
         coords,
         zoom,
         pitch,
+        bearing,
         mode,
         duration,
         id: Date.now() + Math.random(),
@@ -371,9 +407,14 @@ export const App: React.FC = () => {
     setDemoFriends([]);
     setDemoAlerts([]);
     setIsNavigating(false);
+    setIsNavCameraFollowing(true);
     setRoute(null);
-    setActiveAlert(null);
+    setNavState(null);
+    setActiveScenicAlert(null);
     setSpeedKmh(0);
+    currentStepIndexRef.current = 0;
+    passedScenicIdsRef.current.clear();
+    announcedAlertIdRef.current = null;
     lastNavPointRef.current = null;
     pushToast('Đã tắt Demo Mode', 'Bản đồ đã trở về 100% dữ liệu thật của bạn.');
   }, [pushToast]);
@@ -461,23 +502,67 @@ export const App: React.FC = () => {
     handleStopDemo,
   ]);
 
-  // Proximity Road Alert Detection during Navigation
+  // Turn-by-Turn Navigation State Machine + Route-Offset Scenic Auto-Dismiss + Auto Reroute
   useEffect(() => {
-    if (!isNavigating || displayedAlerts.length === 0) return;
+    if (!isNavigating || !route) {
+      setNavState(null);
+      setActiveScenicAlert(null);
+      offRouteSinceRef.current = null;
+      return;
+    }
 
-    for (const alert of displayedAlerts) {
-      if (triggeredAlertsRef.current.has(alert.id)) continue;
-      const distKm = calculateHaversineKm(userLocation, alert.coords);
-      if (distKm <= 0.25) {
-        triggeredAlertsRef.current.add(alert.id);
-        setActiveAlert(alert);
+    const nextNav = computeNavigationProgress(route, userLocation, currentStepIndexRef.current);
+    currentStepIndexRef.current = nextNav.currentStepIndex;
+    setNavState(nextNav);
+
+    // Evaluate route-offset scenic/road alerts: show at 25-300m ahead, auto-dismiss immediately at < 15m
+    const { activeAlert: nextScenic, newlyPassedIds } = evaluateScenicAlertOnRoute(
+      projectedRouteAlerts,
+      nextNav.routeOffsetMeters,
+      passedScenicIdsRef.current
+    );
+
+    if (newlyPassedIds.length > 0) {
+      newlyPassedIds.forEach((id) => passedScenicIdsRef.current.add(id));
+    }
+
+    if (nextScenic) {
+      setActiveScenicAlert(nextScenic);
+      if (announcedAlertIdRef.current !== nextScenic.id) {
+        announcedAlertIdRef.current = nextScenic.id;
         if (settings.soundEnabled) {
           playSoftAlertChime();
         }
-        break;
+      }
+    } else {
+      setActiveScenicAlert(null);
+    }
+
+    // Auto Reroute if off-route > 45m continuously for 3 seconds (real GPS mode only)
+    if (!isDemoActive) {
+      if (nextNav.isOffRoute) {
+        if (offRouteSinceRef.current === null) {
+          offRouteSinceRef.current = Date.now();
+        } else if (Date.now() - offRouteSinceRef.current >= 3000 && !reroutingRef.current) {
+          reroutingRef.current = true;
+          offRouteSinceRef.current = null;
+          pushToast('Đang tính lại lộ trình...', route.destinationName, 'info');
+          fetchRoute(userLocation, route.destinationCoords, route.destinationName)
+            .then((recalc) => {
+              currentStepIndexRef.current = 0;
+              passedScenicIdsRef.current.clear();
+              announcedAlertIdRef.current = null;
+              setRoute(recalc);
+            })
+            .finally(() => {
+              reroutingRef.current = false;
+            });
+        }
+      } else {
+        offRouteSinceRef.current = null;
       }
     }
-  }, [userLocation, isNavigating, displayedAlerts, settings.soundEnabled]);
+  }, [isNavigating, route, userLocation, projectedRouteAlerts, settings.soundEnabled, isDemoActive, pushToast]);
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -622,9 +707,12 @@ export const App: React.FC = () => {
       }
       setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
       setIsNavigating(false);
-      setActiveStepIndex(0);
-      setActiveAlert(null);
-      triggeredAlertsRef.current.clear();
+      setIsNavCameraFollowing(true);
+      setNavState(null);
+      setActiveScenicAlert(null);
+      currentStepIndexRef.current = 0;
+      passedScenicIdsRef.current.clear();
+      announcedAlertIdRef.current = null;
 
       pushToast('Đang tính toán lộ trình OSRM...', destName, 'info');
       const newRoute = await fetchRoute(userLocation, destCoords, destName);
@@ -643,19 +731,37 @@ export const App: React.FC = () => {
 
   const handleStartNavigation = useCallback(() => {
     if (!route) return;
-    triggeredAlertsRef.current.clear();
-    setActiveStepIndex(0);
+    currentStepIndexRef.current = 0;
+    passedScenicIdsRef.current.clear();
+    announcedAlertIdRef.current = null;
+    setIsNavCameraFollowing(true);
     setIsNavigating(true);
     pushToast('Đã bật chế độ dẫn đường 3D', `Đích đến: ${route.destinationName}`, 'success');
   }, [route, pushToast]);
 
   const handleCancelRoute = useCallback(() => {
     setIsNavigating(false);
+    setIsNavCameraFollowing(true);
     setRoute(null);
-    setActiveAlert(null);
+    setNavState(null);
+    setActiveScenicAlert(null);
     setSpeedKmh(0);
-    setActiveStepIndex(0);
+    currentStepIndexRef.current = 0;
+    passedScenicIdsRef.current.clear();
+    announcedAlertIdRef.current = null;
   }, []);
+
+  const handleDismissScenicAlert = useCallback((alertId: string) => {
+    passedScenicIdsRef.current.add(alertId);
+    setActiveScenicAlert(null);
+  }, []);
+
+  const handleRecenterNavCamera = useCallback(() => {
+    setIsNavCameraFollowing(true);
+    const pos = navState?.snappedCoords ?? userLocationRef.current;
+    const heading = navState?.headingDegrees ?? pos.heading ?? 0;
+    flyTo(pos, 17.5, 50, 'fly', 700, heading);
+  }, [flyTo, navState]);
 
   const handleToggleDemo = useCallback(async () => {
     if (isDemoActive) {
@@ -672,7 +778,9 @@ export const App: React.FC = () => {
     setIsLayersOpen(false);
     setSelectedPhotoId(null);
     setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
-    triggeredAlertsRef.current.clear();
+    currentStepIndexRef.current = 0;
+    passedScenicIdsRef.current.clear();
+    announcedAlertIdRef.current = null;
     lastNavPointRef.current = null;
 
     // Load isolated mock data ONLY into Demo layers (never touching IndexedDB)
@@ -680,6 +788,7 @@ export const App: React.FC = () => {
     setDemoPhotos(INITIAL_PHOTOS);
     setDemoAlerts(INITIAL_ROAD_ALERTS);
     setIsDemoActive(true);
+    setIsNavCameraFollowing(true);
 
     pushToast(
       'Đang khởi chạy Demo Mode ✨',
@@ -688,12 +797,14 @@ export const App: React.FC = () => {
     );
 
     await demoEngineRef.current.start({
-      onRouteReady: (demoRoute) => {
+      onRouteReady: (demoRoute, routeScenicAlert) => {
+        setDemoAlerts([routeScenicAlert, ...INITIAL_ROAD_ALERTS]);
         setRoute(demoRoute);
-        setActiveStepIndex(0);
+        currentStepIndexRef.current = 0;
+        setIsNavCameraFollowing(true);
         setIsNavigating(true);
       },
-      onPositionUpdate: (pos, spd, progress) => {
+      onPositionUpdate: (pos, spd) => {
         setLocationState((prev) => ({
           ...prev,
           coords: pos,
@@ -701,20 +812,8 @@ export const App: React.FC = () => {
           updatedAt: Date.now(),
         }));
         setSpeedKmh(spd);
-
-        setRoute((currRoute) => {
-          if (currRoute && currRoute.steps.length > 0) {
-            const idx = Math.min(
-              currRoute.steps.length - 1,
-              Math.floor(progress * currRoute.steps.length)
-            );
-            setActiveStepIndex(idx);
-          }
-          return currRoute;
-        });
       },
       onFriendCheckIn: (newPhoto) => {
-        // Keep demo check-in strictly isolated inside demoPhotos (never saved to IndexedDB)
         setDemoPhotos((prev) => [newPhoto, ...prev]);
         pushToast(
           `${newPhoto.userName} vừa check-in gần bạn! 📸`,
@@ -722,10 +821,6 @@ export const App: React.FC = () => {
           'photo',
           { photoId: newPhoto.id, coords: newPhoto.coords }
         );
-      },
-      onAlertTriggered: (alert) => {
-        setDemoAlerts((prev) => [alert, ...prev.filter((a) => a.id !== alert.id)]);
-        setActiveAlert(alert);
       },
       onCompleted: () => {
         setSpeedKmh(0);
@@ -852,18 +947,21 @@ export const App: React.FC = () => {
         resolvedTheme={resolvedTheme}
         overlays={settings.overlays}
         measureState={measureState}
-        userLocation={userLocation}
+        userLocation={navState ? { ...navState.snappedCoords, heading: navState.headingDegrees } : userLocation}
         photos={displayedPhotos}
         friends={displayedFriendProfiles}
         alerts={displayedAlerts}
         route={route}
         isNavigating={isNavigating}
+        isNavCameraFollowing={isNavCameraFollowing}
+        nextTurnManeuver={nextTurnManeuver}
         cameraTarget={cameraTarget}
         onSelectPhoto={handleSelectPhotoPin}
         onSelectFriend={handleSelectFriendPin}
         onSelectAlert={handleSelectAlertPin}
         onAddMeasurePoint={handleAddMeasurePoint}
         onUserDragMap={handleUserDragMap}
+        onNavCameraFree={() => setIsNavCameraFollowing(false)}
       />
 
       {/* Floating Header (Logo, Photon Search, Layers Button, Settings Button) */}
@@ -897,17 +995,21 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Route Preview Card & Live 3D Navigation HUD */}
-      <NavigationHUD
+      {/* Route Preview Card & Live 3D Turn-by-Turn Navigation Banner */}
+      <NavigationBanner
         route={route}
+        navState={navState}
         isNavigating={isNavigating}
         isDemoActive={isDemoActive}
+        isNavCameraFollowing={isNavCameraFollowing}
         speedKmh={speedKmh}
-        activeStepIndex={activeStepIndex}
-        activeAlert={activeAlert}
+        distanceUnit={settings.distanceUnit}
+        surfaceContrast={surfaceContrast}
+        activeScenicAlert={activeScenicAlert}
         onStartNavigation={handleStartNavigation}
         onCancelRoute={handleCancelRoute}
-        onDismissAlert={() => setActiveAlert(null)}
+        onDismissAlert={handleDismissScenicAlert}
+        onRecenterNavCamera={handleRecenterNavCamera}
         onStopDemo={handleStopDemo}
       />
 

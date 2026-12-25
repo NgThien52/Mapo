@@ -43,12 +43,15 @@ interface MapCanvasProps {
   alerts: RoadAlert[];
   route: RouteData | null;
   isNavigating: boolean;
+  isNavCameraFollowing: boolean;
+  nextTurnManeuver?: { coords: GeoPoint; heading: number } | null;
   cameraTarget: CameraTarget | null;
   onSelectPhoto: (photo: PhotoCheckIn) => void;
   onSelectFriend: (friend: FriendProfile) => void;
   onSelectAlert: (alert: RoadAlert) => void;
   onAddMeasurePoint: (lngLat: [number, number]) => void;
   onUserDragMap?: () => void;
+  onNavCameraFree?: () => void;
 }
 
 const TRAFFIC_SOURCE_ID = 'mapo-traffic-source';
@@ -74,12 +77,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   alerts,
   route,
   isNavigating,
+  isNavCameraFollowing,
+  nextTurnManeuver,
   cameraTarget,
   onSelectPhoto,
   onSelectFriend,
   onSelectAlert,
   onAddMeasurePoint,
   onUserDragMap,
+  onNavCameraFree,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -94,10 +100,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const measureRef = useRef<MeasureState>(measureState);
   const onAddMeasurePointRef = useRef(onAddMeasurePoint);
   const onUserDragMapRef = useRef(onUserDragMap);
+  const onNavCameraFreeRef = useRef(onNavCameraFree);
+  const isNavigatingRef = useRef(isNavigating);
   const fallbackAppliedRef = useRef<boolean>(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const turnArrowMarkerRef = useRef<maplibregl.Marker | null>(null);
   const photoMarkersRef = useRef<maplibregl.Marker[]>([]);
   const friendMarkersRef = useRef<maplibregl.Marker[]>([]);
   const alertMarkersRef = useRef<maplibregl.Marker[]>([]);
@@ -109,6 +118,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   measureRef.current = measureState;
   onAddMeasurePointRef.current = onAddMeasurePoint;
   onUserDragMapRef.current = onUserDragMap;
+  onNavCameraFreeRef.current = onNavCameraFree;
+  isNavigatingRef.current = isNavigating;
 
   const syncTrafficLayer = (map: maplibregl.Map, enabled: boolean) => {
     if (!map.isStyleLoaded()) return;
@@ -340,9 +351,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     });
 
-    map.on('dragstart', () => {
-      onUserDragMapRef.current?.();
-    });
+    const handleUserMapGesture = (e: { originalEvent?: Event }) => {
+      if (e.originalEvent) {
+        onUserDragMapRef.current?.();
+        if (isNavigatingRef.current) {
+          onNavCameraFreeRef.current?.();
+        }
+      }
+    };
+
+    map.on('dragstart', handleUserMapGesture);
+    map.on('wheel', handleUserMapGesture);
+    map.on('touchstart', handleUserMapGesture);
+    map.on('rotatestart', handleUserMapGesture);
 
     map.on('error', (e) => {
       const errMsg = e?.error?.message || '';
@@ -372,6 +393,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       resizeObserver?.disconnect();
       userMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
+      turnArrowMarkerRef.current?.remove();
       photoMarkersRef.current.forEach((m) => m.remove());
       friendMarkersRef.current.forEach((m) => m.remove());
       alertMarkersRef.current.forEach((m) => m.remove());
@@ -460,16 +482,42 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     }
 
-    if (isNavigating) {
+    if (isNavigating && isNavCameraFollowing) {
       map.easeTo({
         center: [userLocation.lng, userLocation.lat],
-        zoom: 16.5,
+        zoom: 17.5,
         pitch: 50,
         bearing: userLocation.heading ?? map.getBearing(),
-        duration: 420,
+        duration: 450,
       });
     }
-  }, [userLocation, isNavigating]);
+  }, [userLocation, isNavigating, isNavCameraFollowing]);
+
+  // Render crisp white turn-direction arrow at upcoming maneuver intersection
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    turnArrowMarkerRef.current?.remove();
+    turnArrowMarkerRef.current = null;
+
+    if (!isNavigating || !nextTurnManeuver) return;
+
+    const rootEl = document.createElement('div');
+    const innerEl = document.createElement('div');
+    innerEl.style.cssText =
+      'width:30px;height:30px;border-radius:9999px;background:#0369A1;border:2.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(3,105,161,0.55);pointer-events:none;';
+    innerEl.innerHTML = `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="white" style="transform: rotate(${nextTurnManeuver.heading}deg)" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 2L19 19L12 15.5L5 19L12 2Z"/>
+      </svg>
+    `;
+    rootEl.appendChild(innerEl);
+
+    turnArrowMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'center' })
+      .setLngLat([nextTurnManeuver.coords.lng, nextTurnManeuver.coords.lat])
+      .addTo(map);
+  }, [isNavigating, nextTurnManeuver]);
 
   // Reset pitch/bearing when exiting Navigation mode
   useEffect(() => {

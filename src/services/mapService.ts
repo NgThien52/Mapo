@@ -11,6 +11,7 @@ import type {
   MapZoomConstraints,
   RouteData,
   RouteStep,
+  RouteStepDetail,
   SearchPlaceResult,
 } from '../types/mapo';
 
@@ -531,26 +532,41 @@ export async function reverseGeocode(coords: GeoPoint): Promise<string> {
   return `${coords.lat.toFixed(4)}°N, ${coords.lng.toFixed(4)}°E`;
 }
 
-function buildVietnameseInstruction(type: string, modifier: string | undefined, roadName: string): string {
+function buildVietnameseInstruction(
+  type: string,
+  modifier: string | undefined,
+  roadName: string,
+  exit?: number
+): string {
   const street = roadName ? ` vào ${roadName}` : '';
-  const onStreet = roadName ? ` theo ${roadName}` : '';
+  const onStreet = roadName ? ` trên ${roadName}` : '';
 
   switch (type) {
     case 'depart':
-      return `Xuất phát${onStreet}`;
+      return roadName ? `Xuất phát theo ${roadName}` : 'Xuất phát theo tuyến đường';
     case 'arrive':
-      return 'Bạn đã đến điểm đến';
+      return roadName ? `Đến điểm đến tại ${roadName}` : 'Bạn đã đến điểm đến';
     case 'roundabout':
     case 'rotary':
-      return `Vào vòng xuyến và đi ra${street}`;
+      return exit
+        ? `Vào vòng xuyến, đi theo lối ra thứ ${exit}${street}`
+        : `Vào vòng xuyến và đi ra${street}`;
     case 'merge':
       return `Nhập làn${street}`;
     case 'fork':
-      return modifier?.includes('left') ? `Đi theo nhánh trái${street}` : `Đi theo nhánh phải${street}`;
-    case 'turn':
-    case 'end of road':
+      return modifier?.includes('left')
+        ? `Đi theo nhánh trái${street}`
+        : `Đi theo nhánh phải${street}`;
+    case 'off ramp':
+    case 'on ramp':
+      return modifier?.includes('left')
+        ? `Rẽ nhánh trái${street}`
+        : `Rẽ nhánh phải${street}`;
     case 'new name':
-    case 'continue': {
+    case 'continue':
+      return `Đi thẳng tiếp tục${onStreet}`;
+    case 'turn':
+    case 'end of road': {
       switch (modifier) {
         case 'left':
           return `Rẽ trái${street}`;
@@ -575,6 +591,22 @@ function buildVietnameseInstruction(type: string, modifier: string | undefined, 
   }
 }
 
+interface OsrmRawStep {
+  distance: number;
+  duration: number;
+  name: string;
+  ref?: string;
+  geometry?: {
+    coordinates: [number, number][];
+  };
+  maneuver: {
+    type: string;
+    modifier?: string;
+    exit?: number;
+    location: [number, number];
+  };
+}
+
 interface OsrmResponse {
   code: string;
   routes?: Array<{
@@ -584,15 +616,7 @@ interface OsrmResponse {
       coordinates: [number, number][];
     };
     legs: Array<{
-      steps: Array<{
-        distance: number;
-        name: string;
-        maneuver: {
-          type: string;
-          modifier?: string;
-          location: [number, number];
-        };
-      }>;
+      steps: OsrmRawStep[];
     }>;
   }>;
 }
@@ -602,7 +626,7 @@ export async function fetchRoute(
   end: GeoPoint,
   destinationName: string
 ): Promise<RouteData> {
-  const url = `https://router.project-osrm.org/route/v1/driving/${start.lng},${start.lat};${end.lng},${end.lat}?overview=full&geometries=geojson&steps=true`;
+  const url = `https://router.project-osrm.org/route/v1/driving/${start.lng},${start.lat};${end.lng},${end.lat}?overview=full&geometries=geojson&steps=true&annotations=distance,duration`;
 
   try {
     const res = await fetch(url);
@@ -614,29 +638,79 @@ export async function fetchRoute(
     }
 
     const route = data.routes[0];
-    const steps: RouteStep[] = [];
+    const rawDetailed: RouteStepDetail[] = [];
+    let lastValidRoadName = '';
 
     for (const leg of route.legs) {
       for (const s of leg.steps) {
-        steps.push({
-          instruction: buildVietnameseInstruction(s.maneuver.type, s.maneuver.modifier, s.name),
-          distance: s.distance,
-          name: s.name || 'Đường hiện tại',
+        const resolvedName =
+          (s.name && s.name.trim()) ||
+          (s.ref && s.ref.trim()) ||
+          lastValidRoadName ||
+          destinationName;
+        if (resolvedName) {
+          lastValidRoadName = resolvedName;
+        }
+
+        const stepCoords: GeoPoint[] =
+          s.geometry && s.geometry.coordinates.length > 0
+            ? s.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))
+            : [{ lat: s.maneuver.location[1], lng: s.maneuver.location[0] }];
+
+        const detail: RouteStepDetail = {
+          index: rawDetailed.length,
+          instruction: buildVietnameseInstruction(
+            s.maneuver.type,
+            s.maneuver.modifier,
+            resolvedName,
+            s.maneuver.exit
+          ),
+          roadName: resolvedName,
           maneuverType: s.maneuver.type,
           maneuverModifier: s.maneuver.modifier,
-          coords: {
+          maneuverLocation: {
             lng: s.maneuver.location[0],
             lat: s.maneuver.location[1],
           },
-        });
+          stepGeometry: stepCoords,
+          distanceMeters: s.distance,
+          durationSeconds: s.duration,
+        };
+
+        // Merge ultra-short (< 20m) same-road connector steps to avoid banner flickering
+        const prev = rawDetailed[rawDetailed.length - 1];
+        if (
+          prev &&
+          s.maneuver.type !== 'arrive' &&
+          prev.maneuverType !== 'depart' &&
+          s.distance < 20 &&
+          prev.roadName.toLowerCase() === detail.roadName.toLowerCase()
+        ) {
+          prev.distanceMeters += detail.distanceMeters;
+          prev.durationSeconds += detail.durationSeconds;
+          prev.stepGeometry = [...prev.stepGeometry, ...detail.stepGeometry.slice(1)];
+        } else {
+          rawDetailed.push(detail);
+        }
       }
     }
+
+    const detailedSteps = rawDetailed.map((step, idx) => ({ ...step, index: idx }));
+    const steps: RouteStep[] = detailedSteps.map((s) => ({
+      instruction: s.instruction,
+      distance: s.distanceMeters,
+      name: s.roadName,
+      maneuverType: s.maneuverType,
+      maneuverModifier: s.maneuverModifier,
+      coords: s.maneuverLocation,
+    }));
 
     return {
       coordinates: route.geometry.coordinates,
       distanceMeters: route.distance,
       durationSeconds: route.duration,
       steps,
+      detailedSteps,
       destinationName,
       destinationCoords: end,
     };
@@ -653,26 +727,41 @@ export async function fetchRoute(
     }
     const distanceMeters = Math.max(150, distKm * 1000 * 1.25);
     const durationSeconds = (distanceMeters / 1000 / 32) * 3600;
+    const polyPoints: GeoPoint[] = coords.map(([lng, lat]) => ({ lat, lng }));
+    const detailedSteps: RouteStepDetail[] = [
+      {
+        index: 0,
+        instruction: `Di chuyển theo hướng về ${destinationName}`,
+        roadName: destinationName,
+        maneuverType: 'depart',
+        maneuverLocation: start,
+        stepGeometry: polyPoints,
+        distanceMeters,
+        durationSeconds,
+      },
+      {
+        index: 1,
+        instruction: `Đến điểm đến tại ${destinationName}`,
+        roadName: destinationName,
+        maneuverType: 'arrive',
+        maneuverLocation: end,
+        stepGeometry: [end],
+        distanceMeters: 0,
+        durationSeconds: 0,
+      },
+    ];
     return {
       coordinates: coords,
       distanceMeters,
       durationSeconds,
-      steps: [
-        {
-          instruction: `Di chuyển theo hướng về ${destinationName}`,
-          distance: distanceMeters,
-          name: destinationName,
-          maneuverType: 'depart',
-          coords: start,
-        },
-        {
-          instruction: `Bạn đã đến ${destinationName}`,
-          distance: 0,
-          name: destinationName,
-          maneuverType: 'arrive',
-          coords: end,
-        },
-      ],
+      steps: detailedSteps.map((s) => ({
+        instruction: s.instruction,
+        distance: s.distanceMeters,
+        name: s.roadName,
+        maneuverType: s.maneuverType,
+        coords: s.maneuverLocation,
+      })),
+      detailedSteps,
       destinationName,
       destinationCoords: end,
     };
