@@ -129,6 +129,18 @@ export interface MapColorPaletteConfig {
   labelHalo: string;
 }
 
+export interface MapZoomConstraints {
+  minZoom: number;
+  maxZoom: number;
+  tileMaxZoom: number;
+}
+
+export interface HighDpiTileConfig {
+  tileSize: number;
+  scale: number;
+  maxzoom: number;
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type SurfaceContrastMode = 'light-glass' | 'dark-glass';

@@ -14,7 +14,9 @@ import type {
 import {
   getFallbackOsmStyleSpec,
   getMapStyleSpec,
+  getZoomConstraints,
   GOOGLE_TRAFFIC_TILES,
+  HIGH_DPI_TILE_CONFIG,
   tuneMapStyleLayers,
 } from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
@@ -117,8 +119,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         map.addSource(TRAFFIC_SOURCE_ID, {
           type: 'raster',
           tiles: GOOGLE_TRAFFIC_TILES,
-          tileSize: 256,
-          maxzoom: 20,
+          tileSize: HIGH_DPI_TILE_CONFIG.tileSize,
+          maxzoom: HIGH_DPI_TILE_CONFIG.maxzoom,
         });
       }
       if (!hasLayer) {
@@ -289,17 +291,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   };
 
-  // Initialize MapLibre GL map once with 60fps performance options
+  // Initialize MapLibre GL map once with Retina High-DPI & strict zoom/world bounds
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const initialZoom = getZoomConstraints(mapBaseType);
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: getMapStyleSpec(mapBaseType, resolvedTheme),
       center: [userLocation.lng, userLocation.lat],
       zoom: 13.6,
+      minZoom: initialZoom.minZoom,
+      maxZoom: initialZoom.maxZoom,
+      renderWorldCopies: false,
+      maxBounds: [
+        [-180, -82],
+        [180, 82],
+      ],
       pitch: 0,
       bearing: 0,
+      pixelRatio: Math.max(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2),
       antialias: true,
       fadeDuration: 120,
       maxTileCacheSize: 250,
@@ -367,10 +378,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Switch map base style (or Default Light/Dark vector theme) while preserving all overlays & routes
+  // Switch map base style (or Default Light/Dark vector theme) & enforce zoom limits
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || styleKeyRef.current === styleKey) return;
+    if (!map) return;
+
+    const constraints = getZoomConstraints(mapBaseType);
+    map.setMinZoom(constraints.minZoom);
+    map.setMaxZoom(constraints.maxZoom);
+    if (map.getZoom() > constraints.maxZoom) {
+      map.easeTo({ zoom: constraints.maxZoom, duration: 350, essential: true });
+    }
+
+    if (styleKeyRef.current === styleKey) return;
     styleKeyRef.current = styleKey;
     isGradingAppliedRef.current = null;
     fallbackAppliedRef.current = false;

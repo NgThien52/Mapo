@@ -5,8 +5,10 @@ import { Geolocation } from '@capacitor/geolocation';
 import type {
   DistanceUnit,
   GeoPoint,
+  HighDpiTileConfig,
   MapBaseType,
   MapColorPaletteConfig,
+  MapZoomConstraints,
   RouteData,
   RouteStep,
   SearchPlaceResult,
@@ -17,11 +19,32 @@ export const DEFAULT_CENTER: GeoPoint = {
   lng: 106.7009,
 };
 
+export const HIGH_DPI_TILE_CONFIG: HighDpiTileConfig = {
+  tileSize: 256,
+  scale: 2,
+  maxzoom: 19,
+};
+
+export function getZoomConstraints(baseType: MapBaseType): MapZoomConstraints {
+  if (baseType === 'default') {
+    return {
+      minZoom: 2.2,
+      maxZoom: 19.5,
+      tileMaxZoom: HIGH_DPI_TILE_CONFIG.maxzoom,
+    };
+  }
+  return {
+    minZoom: 2.2,
+    maxZoom: 19,
+    tileMaxZoom: HIGH_DPI_TILE_CONFIG.maxzoom,
+  };
+}
+
 export const GOOGLE_TRAFFIC_TILES = [
-  'https://mt0.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
-  'https://mt1.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
-  'https://mt2.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
-  'https://mt3.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&x={x}&y={y}&z={z}',
+  'https://mt0.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&scale=2&x={x}&y={y}&z={z}',
+  'https://mt1.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&scale=2&x={x}&y={y}&z={z}',
+  'https://mt2.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&scale=2&x={x}&y={y}&z={z}',
+  'https://mt3.google.com/vt/lyrs=h@159000000,traffic|seconds_into_week:-1&hl=vi&scale=2&x={x}&y={y}&z={z}',
 ];
 
 export function getMapStyleSpec(
@@ -31,18 +54,18 @@ export function getMapStyleSpec(
   if (baseType === 'satellite') {
     return {
       version: 8,
-      name: 'Mapo Satellite Hybrid',
+      name: 'Mapo Satellite Hybrid Retina',
       sources: {
         googleSatellite: {
           type: 'raster',
           tiles: [
-            'https://mt0.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt1.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt2.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt3.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt0.google.com/vt/lyrs=y&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt1.google.com/vt/lyrs=y&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt2.google.com/vt/lyrs=y&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt3.google.com/vt/lyrs=y&hl=vi&scale=2&x={x}&y={y}&z={z}',
           ],
-          tileSize: 256,
-          maxzoom: 20,
+          tileSize: HIGH_DPI_TILE_CONFIG.tileSize,
+          maxzoom: HIGH_DPI_TILE_CONFIG.maxzoom,
           attribution: '© Google Hybrid Satellite',
         },
       },
@@ -52,7 +75,7 @@ export function getMapStyleSpec(
           type: 'raster',
           source: 'googleSatellite',
           minzoom: 0,
-          maxzoom: 20,
+          maxzoom: 22,
         },
       ],
     };
@@ -61,18 +84,18 @@ export function getMapStyleSpec(
   if (baseType === 'terrain') {
     return {
       version: 8,
-      name: 'Mapo Terrain',
+      name: 'Mapo Terrain Retina',
       sources: {
         googleTerrain: {
           type: 'raster',
           tiles: [
-            'https://mt0.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt1.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt2.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
-            'https://mt3.google.com/vt/lyrs=p&hl=vi&x={x}&y={y}&z={z}',
+            'https://mt0.google.com/vt/lyrs=p&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt1.google.com/vt/lyrs=p&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt2.google.com/vt/lyrs=p&hl=vi&scale=2&x={x}&y={y}&z={z}',
+            'https://mt3.google.com/vt/lyrs=p&hl=vi&scale=2&x={x}&y={y}&z={z}',
           ],
-          tileSize: 256,
-          maxzoom: 20,
+          tileSize: HIGH_DPI_TILE_CONFIG.tileSize,
+          maxzoom: HIGH_DPI_TILE_CONFIG.maxzoom,
           attribution: '© Google Terrain',
         },
       },
@@ -82,15 +105,15 @@ export function getMapStyleSpec(
           type: 'raster',
           source: 'googleTerrain',
           minzoom: 0,
-          maxzoom: 20,
+          maxzoom: 22,
         },
       ],
     };
   }
 
-  // Default Vector Style (OpenFreeMap Liberty for Light, Fiord for Dark — graded by tuneMapStyleLayers)
+  // Default Vector Style (OpenFreeMap Liberty for Light, Dark for Dark — graded by tuneMapStyleLayers)
   return resolvedTheme === 'dark'
-    ? 'https://tiles.openfreemap.org/styles/fiord'
+    ? 'https://tiles.openfreemap.org/styles/dark'
     : 'https://tiles.openfreemap.org/styles/liberty';
 }
 
@@ -259,8 +282,8 @@ export function tuneMapStyleLayers(map: maplibregl.Map, isDark: boolean): boolea
         isSecondary ? palette.labelSecondary : palette.labelPrimary
       );
       safeSetPaint(map, layer.id, 'text-halo-color', palette.labelHalo);
-      safeSetPaint(map, layer.id, 'text-halo-width', isDark ? 1.6 : 1.5);
-      safeSetPaint(map, layer.id, 'text-halo-blur', isDark ? 0.5 : 0.4);
+      safeSetPaint(map, layer.id, 'text-halo-width', 1.6);
+      safeSetPaint(map, layer.id, 'text-halo-blur', 0.3);
     }
   }
 
