@@ -5,6 +5,16 @@ export interface GeoPoint {
   speed?: number;
 }
 
+export type GpsFixStatus = 'idle' | 'locating' | 'locked' | 'error';
+
+export interface UserLocationState {
+  coords: GeoPoint;
+  accuracy: number;
+  status: GpsFixStatus;
+  isCentered: boolean;
+  updatedAt: number;
+}
+
 export type PhotoMood = 'chill' | 'scenic' | 'food' | 'alert';
 
 export type PhotoMediaType = 'image' | 'video';

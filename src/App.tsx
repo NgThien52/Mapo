@@ -22,10 +22,13 @@ import {
   calculateBearing,
   calculateHaversineKm,
   calculatePolylineDistanceMeters,
-  DEFAULT_CENTER,
   fetchRoute,
-  getCurrentPosition,
 } from './services/mapService';
+import {
+  getFastRefinedPosition,
+  loadCachedLocation,
+  startBackgroundLocationWatch,
+} from './services/locationService';
 import {
   deleteCheckIn,
   loadComments,
@@ -54,6 +57,7 @@ import type {
   SearchPlaceResult,
   SurfaceContrastMode,
   ToastNotification,
+  UserLocationState,
 } from './types/mapo';
 
 export const App: React.FC = () => {
@@ -65,8 +69,8 @@ export const App: React.FC = () => {
       : false
   );
 
-  const [userLocation, setUserLocation] = useState<GeoPoint>(DEFAULT_CENTER);
-  const [isLocating, setIsLocating] = useState(false);
+  const [locationState, setLocationState] = useState<UserLocationState>(() => loadCachedLocation());
+  const userLocation = locationState.coords;
 
   const [photos, setPhotos] = useState<PhotoCheckIn[]>(INITIAL_PHOTOS);
   const [friends] = useState<FriendProfile[]>(INITIAL_FRIENDS);
@@ -105,6 +109,15 @@ export const App: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const triggeredAlertsRef = useRef<Set<string>>(new Set());
   const lastNavPointRef = useRef<GeoPoint | null>(null);
+  const isNavigatingRef = useRef(isNavigating);
+  const isDemoActiveRef = useRef(isDemoActive);
+  const isCenteredRef = useRef(locationState.isCentered);
+  const userLocationRef = useRef(userLocation);
+
+  isNavigatingRef.current = isNavigating;
+  isDemoActiveRef.current = isDemoActive;
+  isCenteredRef.current = locationState.isCentered;
+  userLocationRef.current = userLocation;
 
   const selectedPhoto = photos.find((p) => p.id === selectedPhotoId) ?? null;
 
@@ -163,20 +176,32 @@ export const App: React.FC = () => {
     []
   );
 
-  const flyTo = useCallback((coords: GeoPoint, zoom = 15.2, pitch = 0) => {
-    setCameraTarget({
-      coords,
-      zoom,
-      pitch,
-      id: Date.now() + Math.random(),
-    });
-  }, []);
+  const flyTo = useCallback(
+    (
+      coords: GeoPoint,
+      zoom = 15.2,
+      pitch = 0,
+      mode: 'fly' | 'ease' = 'fly',
+      duration = 800
+    ) => {
+      setCameraTarget({
+        coords,
+        zoom,
+        pitch,
+        mode,
+        duration,
+        id: Date.now() + Math.random(),
+      });
+    },
+    []
+  );
 
-  // Initial Boot: OTA Updater + IndexedDB load + GPS check + Splash dismiss
+  // Initial Boot: OTA Updater + IndexedDB load + Continuous Background GPS Watch
   useEffect(() => {
     initOtaUpdater();
 
     let mounted = true;
+    let hasAutoCenteredInitialFix = false;
 
     (async () => {
       const stored = await loadStoredPhotos();
@@ -185,22 +210,60 @@ export const App: React.FC = () => {
       } else {
         await saveAllPhotos(INITIAL_PHOTOS);
       }
-
-      const gps = await getCurrentPosition();
-      if (mounted) {
-        setUserLocation(gps.coords);
-        if (!gps.isFallback) {
-          flyTo(gps.coords, 14.5);
-        }
-      }
     })();
+
+    const stopWatch = startBackgroundLocationWatch(
+      (fix) => {
+        if (!mounted || isDemoActiveRef.current) return;
+
+        setLocationState((prev) => {
+          const movedKm = calculateHaversineKm(prev.coords, fix.coords);
+          const heading =
+            fix.coords.heading ??
+            (movedKm > 0.005 ? calculateBearing(prev.coords, fix.coords) : prev.coords.heading);
+
+          if (isNavigatingRef.current && movedKm > 0.01 && movedKm < 2) {
+            setTotalDistanceKm((d) => {
+              const updated = d + movedKm;
+              saveTotalDistanceKm(updated);
+              return updated;
+            });
+          }
+
+          return {
+            ...prev,
+            coords: { ...fix.coords, heading },
+            accuracy: fix.accuracy,
+            status: 'locked',
+            updatedAt: fix.updatedAt,
+          };
+        });
+
+        if (isNavigatingRef.current) {
+          setSpeedKmh(fix.coords.speed ?? 0);
+        }
+
+        if (!hasAutoCenteredInitialFix && isCenteredRef.current) {
+          hasAutoCenteredInitialFix = true;
+          flyTo(fix.coords, 15.2, 0, 'ease', 650);
+        }
+      },
+      () => {
+        if (!mounted) return;
+        setLocationState((prev) => ({
+          ...prev,
+          status: prev.status === 'locked' ? 'locked' : 'error',
+        }));
+      }
+    );
 
     const splashTimer = window.setTimeout(() => {
       if (mounted) setShowSplash(false);
-    }, 650);
+    }, 600);
 
     return () => {
       mounted = false;
+      stopWatch();
       window.clearTimeout(splashTimer);
     };
   }, [flyTo]);
@@ -298,44 +361,6 @@ export const App: React.FC = () => {
     route,
   ]);
 
-  // Real GPS Watch when navigating (non-Demo mode)
-  useEffect(() => {
-    if (!isNavigating || isDemoActive) return;
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
-
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const nextCoords: GeoPoint = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          heading: pos.coords.heading ?? undefined,
-          speed: pos.coords.speed != null ? Math.max(0, pos.coords.speed * 3.6) : 0,
-        };
-
-        setUserLocation((prev) => {
-          const movedKm = calculateHaversineKm(prev, nextCoords);
-          const heading =
-            nextCoords.heading ??
-            (movedKm > 0.005 ? calculateBearing(prev, nextCoords) : prev.heading);
-          if (movedKm > 0.01 && movedKm < 2) {
-            setTotalDistanceKm((d) => {
-              const updated = d + movedKm;
-              saveTotalDistanceKm(updated);
-              return updated;
-            });
-          }
-          return { ...nextCoords, heading };
-        });
-
-        setSpeedKmh(nextCoords.speed ?? 0);
-      },
-      () => undefined,
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
-    );
-
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [isNavigating, isDemoActive]);
-
   // Proximity Road Alert Detection during Navigation
   useEffect(() => {
     if (!isNavigating) return;
@@ -420,24 +445,46 @@ export const App: React.FC = () => {
     setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
   }, []);
 
-  const handleRecenterGps = useCallback(async () => {
-    setIsLocating(true);
-    try {
-      const gps = await getCurrentPosition();
-      setUserLocation(gps.coords);
-      flyTo(gps.coords, 15.2);
-      if (gps.isFallback) {
-        pushToast(
-          'Đã định vị mặc định tại TP.HCM',
-          'Cấp quyền GPS để cập nhật vị trí chính xác hơn.'
-        );
-      } else {
-        pushToast('Đã cập nhật vị trí GPS của bạn', undefined, 'success');
+  // Optimistic Instant FlyTo (< 100ms) + Parallel Background GPS Refinement
+  const handleRecenterGps = useCallback(() => {
+    const immediateCoords = userLocationRef.current;
+
+    // Step 1 (0ms): Fly immediately to cached/live blue dot without waiting for GPS chip
+    flyTo(immediateCoords, 17, 0, 'fly', 750);
+    setLocationState((prev) => ({
+      ...prev,
+      isCentered: true,
+      status: 'locating',
+    }));
+
+    // Step 2 (Background): Refine GPS signal in parallel; ease gently if drift > 10m
+    getFastRefinedPosition().then((fix) => {
+      if (!fix) {
+        setLocationState((prev) => ({
+          ...prev,
+          status: prev.status === 'locating' ? 'idle' : prev.status,
+        }));
+        return;
       }
-    } finally {
-      setIsLocating(false);
-    }
-  }, [flyTo, pushToast]);
+
+      const driftMeters = calculateHaversineKm(immediateCoords, fix.coords) * 1000;
+      setLocationState((prev) => ({
+        ...prev,
+        coords: fix.coords,
+        accuracy: fix.accuracy,
+        status: 'locked',
+        updatedAt: fix.updatedAt,
+      }));
+
+      if (driftMeters > 10 && isCenteredRef.current) {
+        flyTo(fix.coords, 17, 0, 'ease', 500);
+      }
+    });
+  }, [flyTo]);
+
+  const handleUserDragMap = useCallback(() => {
+    setLocationState((prev) => (prev.isCentered ? { ...prev, isCentered: false } : prev));
+  }, []);
 
   const handleRouteToDestination = useCallback(
     async (destCoords: GeoPoint, destName: string) => {
@@ -525,7 +572,12 @@ export const App: React.FC = () => {
         setIsNavigating(true);
       },
       onPositionUpdate: (pos, spd, progress) => {
-        setUserLocation(pos);
+        setLocationState((prev) => ({
+          ...prev,
+          coords: pos,
+          status: 'locked',
+          updatedAt: Date.now(),
+        }));
         setSpeedKmh(spd);
 
         if (lastNavPointRef.current) {
@@ -701,6 +753,7 @@ export const App: React.FC = () => {
         onSelectFriend={handleSelectFriendPin}
         onSelectAlert={handleSelectAlertPin}
         onAddMeasurePoint={handleAddMeasurePoint}
+        onUserDragMap={handleUserDragMap}
       />
 
       {/* Floating Header (Logo, Photon Search, Layers Button, Settings Button) */}
@@ -839,7 +892,8 @@ export const App: React.FC = () => {
         surfaceContrast={surfaceContrast}
         friendCount={friends.length}
         photoCount={photos.length}
-        isLocating={isLocating}
+        gpsStatus={locationState.status}
+        isCentered={locationState.isCentered}
         onOpenFriends={() => setIsFriendsOpen(true)}
         onOpenCamera={() => setIsCameraOpen(true)}
         onOpenTimeline={() => setIsTimelineOpen(true)}

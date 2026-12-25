@@ -1,12 +1,13 @@
 import React from 'react';
-import { BookOpen, Camera, Crosshair, Loader2, Users } from 'lucide-react';
-import type { SurfaceContrastMode } from '../types/mapo';
+import { BookOpen, Camera, Crosshair, Users } from 'lucide-react';
+import type { GpsFixStatus, SurfaceContrastMode } from '../types/mapo';
 
 interface BottomDockProps {
   surfaceContrast: SurfaceContrastMode;
   friendCount: number;
   photoCount: number;
-  isLocating: boolean;
+  gpsStatus: GpsFixStatus;
+  isCentered: boolean;
   onOpenFriends: () => void;
   onOpenCamera: () => void;
   onOpenTimeline: () => void;
@@ -17,13 +18,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   surfaceContrast,
   friendCount,
   photoCount,
-  isLocating,
+  gpsStatus,
+  isCentered,
   onOpenFriends,
   onOpenCamera,
   onOpenTimeline,
   onRecenterGps,
 }) => {
   const isDarkSurface = surfaceContrast === 'dark-glass';
+  const isRefining = gpsStatus === 'locating';
 
   const dockSurfaceClass = isDarkSurface
     ? 'bg-slate-900/[0.92] backdrop-blur-xl border border-slate-700/80 shadow-[0_12px_36px_rgba(0,0,0,0.5)]'
@@ -33,25 +36,31 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     ? 'text-slate-100 hover:text-sky-400'
     : 'text-slate-800 hover:text-mapo-primary';
 
+  const gpsIconColorClass = isCentered
+    ? 'text-[#0EA5E9]'
+    : isDarkSurface
+      ? 'text-slate-300'
+      : 'text-slate-600';
+
   return (
     <>
-      {/* Floating GPS Recenter Button */}
+      {/* Floating GPS Recenter Button (Google Maps-style instant flyTo & live state) */}
       <button
         type="button"
         onClick={onRecenterGps}
-        aria-label="Định vị của tôi"
-        title="Định vị của tôi (GPS)"
-        className={`fixed right-3.5 bottom-24 z-20 w-12 h-12 rounded-2xl flex items-center justify-center text-mapo-primary active:scale-95 transition-all ${
+        aria-label="Định vị bản thân"
+        title={
+          isCentered
+            ? 'Đang ở vị trí của bạn — Bấm để tinh chỉnh GPS'
+            : 'Bay ngay về vị trí của bạn'
+        }
+        className={`fixed right-3.5 bottom-24 z-20 w-12 h-12 rounded-2xl flex items-center justify-center active:scale-95 transition-all ${gpsIconColorClass} ${
           isDarkSurface
             ? 'bg-slate-900/[0.92] backdrop-blur-xl border border-white/15 shadow-[0_8px_28px_rgba(0,0,0,0.45)] hover:bg-slate-800'
             : 'bg-white/95 backdrop-blur-xl border border-slate-200/90 shadow-[0_8px_28px_rgba(15,23,42,0.18)] hover:bg-sky-50'
-        }`}
+        } ${isRefining ? 'ring-2 ring-mapo-primary/70 animate-pulse' : ''}`}
       >
-        {isLocating ? (
-          <Loader2 className="w-5 h-5 animate-spin" />
-        ) : (
-          <Crosshair strokeWidth={2.25} className="w-5 h-5" />
-        )}
+        <Crosshair strokeWidth={2.3} className="w-5 h-5" />
       </button>
 
       {/* Bottom Floating Navigation Dock */}

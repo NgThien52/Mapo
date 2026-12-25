@@ -24,6 +24,8 @@ export interface CameraTarget {
   zoom?: number;
   pitch?: number;
   bearing?: number;
+  mode?: 'fly' | 'ease';
+  duration?: number;
   id: number;
 }
 
@@ -43,6 +45,7 @@ interface MapCanvasProps {
   onSelectFriend: (friend: FriendProfile) => void;
   onSelectAlert: (alert: RoadAlert) => void;
   onAddMeasurePoint: (lngLat: [number, number]) => void;
+  onUserDragMap?: () => void;
 }
 
 const TRAFFIC_SOURCE_ID = 'mapo-traffic-source';
@@ -73,6 +76,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectFriend,
   onSelectAlert,
   onAddMeasurePoint,
+  onUserDragMap,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -84,6 +88,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const overlaysRef = useRef<MapOverlaysState>(overlays);
   const measureRef = useRef<MeasureState>(measureState);
   const onAddMeasurePointRef = useRef(onAddMeasurePoint);
+  const onUserDragMapRef = useRef(onUserDragMap);
   const fallbackAppliedRef = useRef<boolean>(false);
 
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
@@ -97,6 +102,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   overlaysRef.current = overlays;
   measureRef.current = measureState;
   onAddMeasurePointRef.current = onAddMeasurePoint;
+  onUserDragMapRef.current = onUserDragMap;
 
   const syncTrafficLayer = (map: maplibregl.Map, enabled: boolean) => {
     if (!map.isStyleLoaded()) return;
@@ -310,6 +316,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     });
 
+    map.on('dragstart', () => {
+      onUserDragMapRef.current?.();
+    });
+
     map.on('error', (e) => {
       const errMsg = e?.error?.message || '';
       if (
@@ -432,18 +442,29 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   }, [isNavigating]);
 
-  // Handle explicit camera flyTo targets
+  // Handle explicit camera flyTo / easeTo targets (0ms optimistic instant recenter)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cameraTarget) return;
-    map.flyTo({
-      center: [cameraTarget.coords.lng, cameraTarget.coords.lat],
-      zoom: cameraTarget.zoom ?? 15.2,
-      pitch: cameraTarget.pitch ?? 0,
-      bearing: cameraTarget.bearing ?? 0,
-      duration: 950,
-      essential: true,
-    });
+    if (cameraTarget.mode === 'ease') {
+      map.easeTo({
+        center: [cameraTarget.coords.lng, cameraTarget.coords.lat],
+        zoom: cameraTarget.zoom ?? map.getZoom(),
+        pitch: cameraTarget.pitch ?? map.getPitch(),
+        bearing: cameraTarget.bearing ?? map.getBearing(),
+        duration: cameraTarget.duration ?? 500,
+        essential: true,
+      });
+    } else {
+      map.flyTo({
+        center: [cameraTarget.coords.lng, cameraTarget.coords.lat],
+        zoom: cameraTarget.zoom ?? 15.2,
+        pitch: cameraTarget.pitch ?? 0,
+        bearing: cameraTarget.bearing ?? 0,
+        duration: cameraTarget.duration ?? 800,
+        essential: true,
+      });
+    }
   }, [cameraTarget]);
 
   // Draw / update OSRM route & destination marker
