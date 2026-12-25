@@ -52,6 +52,7 @@ import type {
   RoadAlert,
   RouteData,
   SearchPlaceResult,
+  SurfaceContrastMode,
   ToastNotification,
 } from './types/mapo';
 
@@ -122,6 +123,9 @@ export const App: React.FC = () => {
     }
     return settings.themeMode;
   }, [settings.themeMode, systemPrefersDark]);
+
+  const surfaceContrast: SurfaceContrastMode =
+    resolvedTheme === 'dark' || settings.mapBaseType === 'satellite' ? 'dark-glass' : 'light-glass';
 
   // Sync Tailwind dark class & persist settings
   useEffect(() => {
@@ -702,6 +706,7 @@ export const App: React.FC = () => {
       {/* Floating Header (Logo, Photon Search, Layers Button, Settings Button) */}
       <TopFloatingBar
         mapBaseType={settings.mapBaseType}
+        surfaceContrast={surfaceContrast}
         overlays={settings.overlays}
         distanceUnit={settings.distanceUnit}
         userLocation={userLocation}
@@ -831,6 +836,7 @@ export const App: React.FC = () => {
 
       {/* Bottom Floating Dock + GPS Recenter */}
       <BottomDock
+        surfaceContrast={surfaceContrast}
         friendCount={friends.length}
         photoCount={photos.length}
         isLocating={isLocating}

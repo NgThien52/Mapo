@@ -72,6 +72,8 @@ export type MapBaseType = 'default' | 'satellite' | 'terrain';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type SurfaceContrastMode = 'light-glass' | 'dark-glass';
+
 export type DistanceUnit = 'metric' | 'imperial';
 
 export interface MapOverlaysState {
