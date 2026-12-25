@@ -26,7 +26,7 @@ export const DEFAULT_CENTER: GeoPoint = {
 };
 
 export const HIGH_DPI_TILE_CONFIG: HighDpiTileConfig = {
-  tileSize: 512,
+  tileSize: 340,
   scale: 2,
   maxzoom: 19,
 };
@@ -34,14 +34,14 @@ export const HIGH_DPI_TILE_CONFIG: HighDpiTileConfig = {
 export function getMapLabelScaleConfig(mode: UiTextScaleMode = 'standard'): MapLabelScaleConfig {
   return mode === 'large'
     ? {
-        rasterTileSize: 512,
-        roadLabelMultiplier: 1.45,
-        poiLabelMultiplier: 1.4,
+        rasterTileSize: 340,
+        roadLabelMultiplier: 1.2,
+        poiLabelMultiplier: 1.18,
       }
     : {
-        rasterTileSize: 512,
-        roadLabelMultiplier: 1.28,
-        poiLabelMultiplier: 1.22,
+        rasterTileSize: 340,
+        roadLabelMultiplier: 1.05,
+        poiLabelMultiplier: 1.05,
       };
 }
 
@@ -199,7 +199,7 @@ function boostVectorTextSize(
   }
 
   const multiplier = isRoad ? scaleConfig.roadLabelMultiplier : scaleConfig.poiLabelMultiplier;
-  const minPx = isRoad ? 12.5 : 12;
+  const minPx = isRoad ? 11.5 : 11;
 
   try {
     if (typeof baseSize === 'number') {
@@ -982,6 +982,7 @@ interface OsrmRawStep {
   duration: number;
   name: string;
   ref?: string;
+  destinations?: string;
   geometry?: {
     coordinates: [number, number][];
   };
@@ -1007,6 +1008,123 @@ interface OsrmResponse {
   }>;
 }
 
+function getRawStepRoadLabel(step: OsrmRawStep | undefined): string {
+  if (!step) return '';
+  if (step.name && step.name.trim()) return step.name.trim();
+  if (step.ref && step.ref.trim()) return step.ref.trim();
+  if (step.destinations && step.destinations.trim()) {
+    return step.destinations.split(',')[0].trim();
+  }
+  return '';
+}
+
+/**
+ * Correctly aligns OSRM leg.steps without off-by-one road name bugs:
+ * While driving on steps[k] (currentRoadName = steps[k].name),
+ * the upcoming maneuver at the END of steps[k] is steps[k + 1].maneuver
+ * turning INTO steps[k + 1].name (nextTurnRoadName).
+ */
+function parseOsrmSteps(
+  rawSteps: OsrmRawStep[],
+  destinationName: string
+): RouteStepDetail[] {
+  // First merge trivial same-road continue/new-name segments so we never announce "Rẽ vào [đường đang đi]"
+  const mergedRaw: OsrmRawStep[] = [];
+  for (const s of rawSteps) {
+    const prev = mergedRaw[mergedRaw.length - 1];
+    const prevRoad = getRawStepRoadLabel(prev).toLowerCase();
+    const currRoad = getRawStepRoadLabel(s).toLowerCase();
+    const isTrivialContinuation =
+      prev &&
+      s.maneuver.type !== 'arrive' &&
+      prev.maneuver.type !== 'depart' &&
+      ((s.distance < 20 && prevRoad && prevRoad === currRoad) ||
+        ((s.maneuver.type === 'continue' || s.maneuver.type === 'new name') &&
+          prevRoad &&
+          prevRoad === currRoad));
+
+    if (isTrivialContinuation) {
+      prev.distance += s.distance;
+      prev.duration += s.duration;
+      if (prev.geometry && s.geometry) {
+        prev.geometry = {
+          coordinates: [...prev.geometry.coordinates, ...s.geometry.coordinates.slice(1)],
+        };
+      }
+    } else {
+      mergedRaw.push({
+        ...s,
+        geometry: s.geometry ? { coordinates: [...s.geometry.coordinates] } : undefined,
+      });
+    }
+  }
+
+  const detailed: RouteStepDetail[] = [];
+
+  for (let k = 0; k < mergedRaw.length; k++) {
+    const curr = mergedRaw[k];
+    const next = k + 1 < mergedRaw.length ? mergedRaw[k + 1] : null;
+
+    // Skip standalone final arrive step as a driving segment when previous segment already targets arrival
+    if (curr.maneuver.type === 'arrive' && detailed.length > 0) {
+      break;
+    }
+
+    const currentRoadName = getRawStepRoadLabel(curr) || 'Đường hiện tại';
+    const stepCoords: GeoPoint[] =
+      curr.geometry && curr.geometry.coordinates.length > 0
+        ? curr.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))
+        : [{ lat: curr.maneuver.location[1], lng: curr.maneuver.location[0] }];
+
+    const endCoord = stepCoords[stepCoords.length - 1];
+
+    if (!next || next.maneuver.type === 'arrive') {
+      const arriveLoc = next
+        ? { lng: next.maneuver.location[0], lat: next.maneuver.location[1] }
+        : endCoord;
+      detailed.push({
+        index: detailed.length,
+        currentRoadName,
+        nextTurnInstruction: `Đến điểm đích: ${destinationName}`,
+        nextTurnRoadName: destinationName,
+        nextManeuverType: 'arrive',
+        nextManeuverModifier: undefined,
+        endManeuverLocation: arriveLoc,
+        stepGeometry: stepCoords,
+        distanceMeters: curr.distance,
+        durationSeconds: curr.duration,
+      });
+    } else {
+      // Strictly use steps[k + 1]'s maneuver & road name — NEVER copy steps[k].name!
+      const nextTargetRoad = getRawStepRoadLabel(next);
+      const nextTurnInstruction = buildVietnameseInstruction(
+        next.maneuver.type,
+        next.maneuver.modifier,
+        nextTargetRoad,
+        next.maneuver.exit
+      );
+
+      detailed.push({
+        index: detailed.length,
+        currentRoadName,
+        nextTurnInstruction,
+        nextTurnRoadName: nextTargetRoad || 'đường phía trước',
+        nextManeuverType: next.maneuver.type,
+        nextManeuverModifier: next.maneuver.modifier,
+        endManeuverLocation: {
+          lng: next.maneuver.location[0],
+          lat: next.maneuver.location[1],
+        },
+        stepGeometry: stepCoords,
+        distanceMeters: curr.distance,
+        durationSeconds: curr.duration,
+      });
+    }
+  }
+
+  return detailed;
+}
+
 export async function fetchRoute(
   start: GeoPoint,
   end: GeoPoint,
@@ -1024,71 +1142,16 @@ export async function fetchRoute(
     }
 
     const route = data.routes[0];
-    const rawDetailed: RouteStepDetail[] = [];
-    let lastValidRoadName = '';
+    const allRawSteps = route.legs.flatMap((leg) => leg.steps);
+    const detailedSteps = parseOsrmSteps(allRawSteps, destinationName);
 
-    for (const leg of route.legs) {
-      for (const s of leg.steps) {
-        const resolvedName =
-          (s.name && s.name.trim()) ||
-          (s.ref && s.ref.trim()) ||
-          lastValidRoadName ||
-          destinationName;
-        if (resolvedName) {
-          lastValidRoadName = resolvedName;
-        }
-
-        const stepCoords: GeoPoint[] =
-          s.geometry && s.geometry.coordinates.length > 0
-            ? s.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))
-            : [{ lat: s.maneuver.location[1], lng: s.maneuver.location[0] }];
-
-        const detail: RouteStepDetail = {
-          index: rawDetailed.length,
-          instruction: buildVietnameseInstruction(
-            s.maneuver.type,
-            s.maneuver.modifier,
-            resolvedName,
-            s.maneuver.exit
-          ),
-          roadName: resolvedName,
-          maneuverType: s.maneuver.type,
-          maneuverModifier: s.maneuver.modifier,
-          maneuverLocation: {
-            lng: s.maneuver.location[0],
-            lat: s.maneuver.location[1],
-          },
-          stepGeometry: stepCoords,
-          distanceMeters: s.distance,
-          durationSeconds: s.duration,
-        };
-
-        // Merge ultra-short (< 20m) same-road connector steps to avoid banner flickering
-        const prev = rawDetailed[rawDetailed.length - 1];
-        if (
-          prev &&
-          s.maneuver.type !== 'arrive' &&
-          prev.maneuverType !== 'depart' &&
-          s.distance < 20 &&
-          prev.roadName.toLowerCase() === detail.roadName.toLowerCase()
-        ) {
-          prev.distanceMeters += detail.distanceMeters;
-          prev.durationSeconds += detail.durationSeconds;
-          prev.stepGeometry = [...prev.stepGeometry, ...detail.stepGeometry.slice(1)];
-        } else {
-          rawDetailed.push(detail);
-        }
-      }
-    }
-
-    const detailedSteps = rawDetailed.map((step, idx) => ({ ...step, index: idx }));
     const steps: RouteStep[] = detailedSteps.map((s) => ({
-      instruction: s.instruction,
+      instruction: s.nextTurnInstruction,
       distance: s.distanceMeters,
-      name: s.roadName,
-      maneuverType: s.maneuverType,
-      maneuverModifier: s.maneuverModifier,
-      coords: s.maneuverLocation,
+      name: s.nextTurnRoadName,
+      maneuverType: s.nextManeuverType,
+      maneuverModifier: s.nextManeuverModifier,
+      coords: s.endManeuverLocation,
     }));
 
     return {
@@ -1117,23 +1180,14 @@ export async function fetchRoute(
     const detailedSteps: RouteStepDetail[] = [
       {
         index: 0,
-        instruction: `Di chuyển theo hướng về ${destinationName}`,
-        roadName: destinationName,
-        maneuverType: 'depart',
-        maneuverLocation: start,
+        currentRoadName: 'Tuyến đường hiện tại',
+        nextTurnInstruction: `Đến điểm đích: ${destinationName}`,
+        nextTurnRoadName: destinationName,
+        nextManeuverType: 'arrive',
+        endManeuverLocation: end,
         stepGeometry: polyPoints,
         distanceMeters,
         durationSeconds,
-      },
-      {
-        index: 1,
-        instruction: `Đến điểm đến tại ${destinationName}`,
-        roadName: destinationName,
-        maneuverType: 'arrive',
-        maneuverLocation: end,
-        stepGeometry: [end],
-        distanceMeters: 0,
-        durationSeconds: 0,
       },
     ];
     return {
@@ -1141,11 +1195,11 @@ export async function fetchRoute(
       distanceMeters,
       durationSeconds,
       steps: detailedSteps.map((s) => ({
-        instruction: s.instruction,
+        instruction: s.nextTurnInstruction,
         distance: s.distanceMeters,
-        name: s.roadName,
-        maneuverType: s.maneuverType,
-        coords: s.maneuverLocation,
+        name: s.nextTurnRoadName,
+        maneuverType: s.nextManeuverType,
+        coords: s.endManeuverLocation,
       })),
       detailedSteps,
       destinationName,
@@ -1159,66 +1213,12 @@ function parseOsrmRouteToOption(
   destinationName: string,
   idx: number
 ): RouteOption {
-  const rawDetailed: RouteStepDetail[] = [];
-  let lastValidRoadName = '';
+  const allRawSteps = rawRoute.legs.flatMap((leg) => leg.steps);
   const roadDistanceMap = new Map<string, number>();
 
-  for (const leg of rawRoute.legs) {
-    for (const s of leg.steps) {
-      const resolvedName =
-        (s.name && s.name.trim()) ||
-        (s.ref && s.ref.trim()) ||
-        lastValidRoadName ||
-        destinationName;
-      if (resolvedName) {
-        lastValidRoadName = resolvedName;
-        if (s.name && s.name.trim()) {
-          roadDistanceMap.set(
-            s.name.trim(),
-            (roadDistanceMap.get(s.name.trim()) ?? 0) + s.distance
-          );
-        }
-      }
-
-      const stepCoords: GeoPoint[] =
-        s.geometry && s.geometry.coordinates.length > 0
-          ? s.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))
-          : [{ lat: s.maneuver.location[1], lng: s.maneuver.location[0] }];
-
-      const detail: RouteStepDetail = {
-        index: rawDetailed.length,
-        instruction: buildVietnameseInstruction(
-          s.maneuver.type,
-          s.maneuver.modifier,
-          resolvedName,
-          s.maneuver.exit
-        ),
-        roadName: resolvedName,
-        maneuverType: s.maneuver.type,
-        maneuverModifier: s.maneuver.modifier,
-        maneuverLocation: {
-          lng: s.maneuver.location[0],
-          lat: s.maneuver.location[1],
-        },
-        stepGeometry: stepCoords,
-        distanceMeters: s.distance,
-        durationSeconds: s.duration,
-      };
-
-      const prev = rawDetailed[rawDetailed.length - 1];
-      if (
-        prev &&
-        s.maneuver.type !== 'arrive' &&
-        prev.maneuverType !== 'depart' &&
-        s.distance < 20 &&
-        prev.roadName.toLowerCase() === detail.roadName.toLowerCase()
-      ) {
-        prev.distanceMeters += detail.distanceMeters;
-        prev.durationSeconds += detail.durationSeconds;
-        prev.stepGeometry = [...prev.stepGeometry, ...detail.stepGeometry.slice(1)];
-      } else {
-        rawDetailed.push(detail);
-      }
+  for (const s of allRawSteps) {
+    if (s.name && s.name.trim()) {
+      roadDistanceMap.set(s.name.trim(), (roadDistanceMap.get(s.name.trim()) ?? 0) + s.distance);
     }
   }
 
@@ -1229,7 +1229,7 @@ function parseOsrmRouteToOption(
   const summaryStreet =
     topRoads.length > 0 ? `Qua ${topRoads.join(' & ')}` : `Hướng về ${destinationName}`;
 
-  const detailedSteps = rawDetailed.map((step, i) => ({ ...step, index: i }));
+  const detailedSteps = parseOsrmSteps(allRawSteps, destinationName);
   return {
     id: `route-opt-${idx}-${Math.round(rawRoute.distance)}`,
     index: idx,
@@ -1370,12 +1370,12 @@ export function routeOptionToRouteData(
     distanceMeters: opt.distanceMeters,
     durationSeconds: opt.durationSeconds,
     steps: opt.steps.map((s) => ({
-      instruction: s.instruction,
+      instruction: s.nextTurnInstruction,
       distance: s.distanceMeters,
-      name: s.roadName,
-      maneuverType: s.maneuverType,
-      maneuverModifier: s.maneuverModifier,
-      coords: s.maneuverLocation,
+      name: s.nextTurnRoadName,
+      maneuverType: s.nextManeuverType,
+      maneuverModifier: s.nextManeuverModifier,
+      coords: s.endManeuverLocation,
     })),
     detailedSteps: opt.steps,
     destinationName,

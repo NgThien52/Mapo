@@ -211,18 +211,18 @@ export const App: React.FC = () => {
     return projectAlertsOntoRoute(route, displayedAlerts, 60);
   }, [route, displayedAlerts]);
 
-  // Compute next turn arrow position & heading for MapCanvas
+  // Compute next turn arrow position & heading for MapCanvas at the END of currentStep
   const nextTurnManeuver = useMemo(() => {
     if (!isNavigating || !navState) return null;
-    const step = navState.nextStep || navState.currentStep;
-    if (!step || step.maneuverType === 'arrive') return null;
-    const geom = step.stepGeometry;
+    const step = navState.currentStep;
+    if (!step || step.nextManeuverType === 'arrive') return null;
+    const nextGeom = navState.nextStep?.stepGeometry;
     const heading =
-      geom.length >= 2
-        ? calculateBearing(geom[0], geom[Math.min(1, geom.length - 1)])
+      nextGeom && nextGeom.length >= 2
+        ? calculateBearing(nextGeom[0], nextGeom[Math.min(1, nextGeom.length - 1)])
         : navState.headingDegrees;
     return {
-      coords: step.maneuverLocation,
+      coords: step.endManeuverLocation,
       heading,
     };
   }, [isNavigating, navState]);

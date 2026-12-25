@@ -140,7 +140,7 @@ export const NavigationBanner: React.FC<NavigationBannerProps> = ({
             <div className="bg-slate-900/95 text-white p-3.5 backdrop-blur-xl">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-mapo-primary flex items-center justify-center shrink-0 shadow-lg shadow-sky-500/35">
-                  {getManeuverIcon(currentStep?.maneuverModifier, currentStep?.maneuverType)}
+                  {getManeuverIcon(currentStep?.nextManeuverModifier, currentStep?.nextManeuverType)}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -154,7 +154,7 @@ export const NavigationBanner: React.FC<NavigationBannerProps> = ({
                     )}
                   </div>
                   <p className="text-base font-bold leading-snug line-clamp-2 mt-1">
-                    {currentStep?.instruction || `Đi theo tuyến đến ${route.destinationName}`}
+                    {currentStep?.nextTurnInstruction || `Đi theo tuyến đến ${route.destinationName}`}
                   </p>
                 </div>
                 <button
@@ -166,9 +166,14 @@ export const NavigationBanner: React.FC<NavigationBannerProps> = ({
                 </button>
               </div>
 
-              <div className="mt-2.5 pt-2 border-t border-slate-700/80 flex items-center justify-between text-xs text-slate-300 font-medium">
-                <span className="truncate max-w-[56%]">🎯 {route.destinationName}</span>
-                <span className="font-bold text-sky-300 tabular-nums">
+              <div className="mt-2.5 pt-2 border-t border-slate-700/80 flex items-center justify-between gap-2 text-xs text-slate-300 font-medium">
+                <span className="truncate max-w-[58%]">
+                  Đang đi trên{' '}
+                  <strong className="text-white">
+                    {currentStep?.currentRoadName || route.destinationName}
+                  </strong>
+                </span>
+                <span className="font-bold text-sky-300 tabular-nums shrink-0">
                   {formatDistance(remainingDist, distanceUnit)} • {formatDuration(remainingDur)}
                 </span>
               </div>
@@ -181,10 +186,14 @@ export const NavigationBanner: React.FC<NavigationBannerProps> = ({
                   Sau đó:
                 </span>
                 <span className="w-5 h-5 rounded-md bg-slate-700 flex items-center justify-center shrink-0">
-                  {getManeuverIcon(nextStep.maneuverModifier, nextStep.maneuverType, 'w-3.5 h-3.5')}
+                  {getManeuverIcon(
+                    nextStep.nextManeuverModifier,
+                    nextStep.nextManeuverType,
+                    'w-3.5 h-3.5'
+                  )}
                 </span>
                 <span className="truncate text-white">
-                  {nextStep.instruction}
+                  {nextStep.nextTurnInstruction}
                 </span>
               </div>
             )}

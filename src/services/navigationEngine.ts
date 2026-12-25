@@ -130,11 +130,12 @@ export function getRouteDetailedSteps(route: RouteData): RouteStepDetail[] {
   const poly: GeoPoint[] = route.coordinates.map(([lng, lat]) => ({ lat, lng }));
   return route.steps.map((s, idx) => ({
     index: idx,
-    instruction: s.instruction,
-    roadName: s.name,
-    maneuverType: s.maneuverType || 'continue',
-    maneuverModifier: s.maneuverModifier,
-    maneuverLocation: s.coords || poly[0] || route.destinationCoords,
+    currentRoadName: s.name || 'Đường hiện tại',
+    nextTurnInstruction: s.instruction,
+    nextTurnRoadName: s.name || route.destinationName,
+    nextManeuverType: s.maneuverType || 'continue',
+    nextManeuverModifier: s.maneuverModifier,
+    endManeuverLocation: s.coords || poly[poly.length - 1] || route.destinationCoords,
     stepGeometry: idx === 0 ? poly : [s.coords || route.destinationCoords],
     distanceMeters: s.distance,
     durationSeconds: route.durationSeconds / Math.max(1, route.steps.length),
@@ -236,27 +237,19 @@ export function computeNavigationProgress(
       : currProj.segmentBearing;
 
   // Double-Confirmation Step Advancement:
-  // (1) Reached maneuver boundary of step[i] (remaining <= 12m), AND
-  // (2) Snapped onto step[i+1] at least 15m past step[i+1].maneuverLocation (or arrive step), AND
+  // (1) Reached end maneuver boundary of step[i] (remaining <= 12m), AND
+  // (2) Snapped onto step[i+1] at least 15m past step[i]'s end maneuver, AND
   // (3) Vehicle heading aligns within 45 deg of step[i+1] initial bearing
   if (nextStepObj && nextProj) {
     const reachedEndOfCurrent = currProj.remainingMeters <= 12;
-    const isArriveStep = nextStepObj.maneuverType === 'arrive';
+    const enteredNextByMeters = nextProj.distanceAlongMeters >= 15;
+    const onNextPolyline =
+      nextProj.distanceFromLineMeters <= Math.max(25, currProj.distanceFromLineMeters + 8);
+    const nextInitialBearing = getStepInitialBearing(nextStepObj);
+    const bearingAligned = angleDiffDegrees(vehicleHeading, nextInitialBearing) < 45;
 
-    if (isArriveStep) {
-      const distToDest = calculateHaversineKm(rawPosition, nextStepObj.maneuverLocation) * 1000;
-      if (reachedEndOfCurrent && distToDest <= 18) {
-        currentIdx = currentIdx + 1;
-      }
-    } else {
-      const enteredNextByMeters = nextProj.distanceAlongMeters >= 15;
-      const onNextPolyline = nextProj.distanceFromLineMeters <= Math.max(25, currProj.distanceFromLineMeters + 8);
-      const nextInitialBearing = getStepInitialBearing(nextStepObj);
-      const bearingAligned = angleDiffDegrees(vehicleHeading, nextInitialBearing) < 45;
-
-      if (reachedEndOfCurrent && enteredNextByMeters && onNextPolyline && bearingAligned) {
-        currentIdx = currentIdx + 1;
-      }
+    if (reachedEndOfCurrent && enteredNextByMeters && onNextPolyline && bearingAligned) {
+      currentIdx = currentIdx + 1;
     }
   }
 

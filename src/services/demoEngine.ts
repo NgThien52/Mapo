@@ -205,8 +205,7 @@ export class DemoEngine {
     ];
 
     const maneuverPoints: GeoPoint[] = (route.detailedSteps ?? [])
-      .filter((s) => s.maneuverType !== 'depart')
-      .map((s) => s.maneuverLocation);
+      .map((s) => s.endManeuverLocation);
 
     callbacks.onRouteReady(route, routeScenicAlerts);
 

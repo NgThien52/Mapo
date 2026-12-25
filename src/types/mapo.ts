@@ -96,11 +96,12 @@ export interface RouteStep {
 
 export interface RouteStepDetail {
   index: number;
-  instruction: string;
-  roadName: string;
-  maneuverType: string;
-  maneuverModifier?: string;
-  maneuverLocation: GeoPoint;
+  currentRoadName: string;
+  nextTurnInstruction: string;
+  nextTurnRoadName: string;
+  nextManeuverType: string;
+  nextManeuverModifier?: string;
+  endManeuverLocation: GeoPoint;
   stepGeometry: GeoPoint[];
   distanceMeters: number;
   durationSeconds: number;
@@ -218,7 +219,7 @@ export type DistanceUnit = 'metric' | 'imperial';
 export type UiTextScaleMode = 'standard' | 'large';
 
 export interface MapLabelScaleConfig {
-  rasterTileSize: 512;
+  rasterTileSize: number;
   roadLabelMultiplier: number;
   poiLabelMultiplier: number;
 }
