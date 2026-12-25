@@ -27,6 +27,7 @@ import {
   getCurrentPosition,
 } from './services/mapService';
 import {
+  deleteCheckIn,
   loadComments,
   loadSettings,
   loadStoredPhotos,
@@ -578,13 +579,25 @@ export const App: React.FC = () => {
       await upsertPhoto(newPhoto);
       flyTo(newPhoto.coords, 15.6);
       pushToast(
-        'Đã ghim ảnh lên bản đồ! 📍',
+        newPhoto.mediaType === 'video'
+          ? 'Đã ghim video lên bản đồ! 🎬'
+          : 'Đã ghim ảnh lên bản đồ! 📍',
         newPhoto.locationName,
         'photo',
         { photoId: newPhoto.id, coords: newPhoto.coords }
       );
     },
     [flyTo, pushToast]
+  );
+
+  const handleDeletePhoto = useCallback(
+    async (photoId: string) => {
+      setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setSelectedPhotoId((curr) => (curr === photoId ? null : curr));
+      await deleteCheckIn(photoId);
+      pushToast('Đã xóa kỷ niệm khỏi bản đồ', 'Ghim check-in và dữ liệu đã được gỡ bỏ.', 'info');
+    },
+    [pushToast]
   );
 
   const handleToggleLike = useCallback((photoId: string) => {
@@ -868,6 +881,7 @@ export const App: React.FC = () => {
         onAddReaction={handleAddReaction}
         onAddComment={handleAddComment}
         onRouteToPhoto={(photo) => handleRouteToDestination(photo.coords, photo.locationName)}
+        onDeletePhoto={handleDeletePhoto}
       />
 
       {/* Friend Radar Bottom Sheet */}
@@ -900,6 +914,7 @@ export const App: React.FC = () => {
         userName={settings.userName}
         onClose={() => setIsTimelineOpen(false)}
         onSelectPhoto={handleSelectPhotoPin}
+        onDeletePhoto={handleDeletePhoto}
         onNotify={(title, subtitle) => pushToast(title, subtitle, 'success')}
       />
 

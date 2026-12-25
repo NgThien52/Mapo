@@ -147,6 +147,7 @@ export const INITIAL_PHOTOS: PhotoCheckIn[] = [
     userId: 'friend-khanh-linh',
     userName: 'Khánh Linh',
     userAvatar: INITIAL_FRIENDS[1].avatar,
+    mediaType: 'image',
     imageDataUrl:
       'https://images.unsplash.com/photo-1583417319070-4a69db38a482?auto=format&fit=crop&w=900&q=80',
     caption: 'Sài Gòn lên đèn bên Bến Bạch Đằng siêu chill!',
@@ -163,6 +164,7 @@ export const INITIAL_PHOTOS: PhotoCheckIn[] = [
     userId: 'friend-quoc-bao',
     userName: 'Quốc Bảo',
     userAvatar: INITIAL_FRIENDS[2].avatar,
+    mediaType: 'image',
     imageDataUrl:
       'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=900&q=80',
     caption: 'Góc cà phê nhiệt đới cực êm ở Thảo Điền ☕',
@@ -179,6 +181,7 @@ export const INITIAL_PHOTOS: PhotoCheckIn[] = [
     userId: 'friend-thao-vy',
     userName: 'Thảo Vy',
     userAvatar: INITIAL_FRIENDS[4].avatar,
+    mediaType: 'image',
     imageDataUrl:
       'https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=900&q=80',
     caption: 'Đi dạo công viên Vinhomes ngắm toàn cảnh sông',
@@ -195,6 +198,7 @@ export const INITIAL_PHOTOS: PhotoCheckIn[] = [
     userId: 'friend-minh-anh',
     userName: 'Minh Anh',
     userAvatar: INITIAL_FRIENDS[0].avatar,
+    mediaType: 'image',
     imageDataUrl:
       'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=900&q=80',
     caption: 'Sương sớm Hồ Xuân Hương 16°C lạnh phê quá 🌲',
@@ -211,6 +215,7 @@ export const INITIAL_PHOTOS: PhotoCheckIn[] = [
     userId: 'friend-gia-huy',
     userName: 'Gia Huy',
     userAvatar: INITIAL_FRIENDS[3].avatar,
+    mediaType: 'image',
     imageDataUrl:
       'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=900&q=80',
     caption: 'Đường lên Hải Đăng nắng vàng trong veo ☀️',
@@ -267,6 +272,7 @@ export const DEMO_FRIEND_CHECKIN: PhotoCheckIn = {
   userId: 'friend-khanh-linh',
   userName: 'Khánh Linh',
   userAvatar: INITIAL_FRIENDS[1].avatar,
+  mediaType: 'image',
   imageDataUrl: FALLBACK_PHOTO_URLS.basonBridge,
   caption: 'Hoàng hôn bên công viên bờ sông Thủ Thiêm đẹp xỉu! ✨',
   mood: 'scenic',

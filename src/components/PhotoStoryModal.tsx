@@ -1,5 +1,16 @@
-import React, { useState } from 'react';
-import { Clock, Heart, MapPin, Navigation, Send, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Clock,
+  Heart,
+  MapPin,
+  Navigation,
+  Send,
+  Trash2,
+  Video,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { PhotoCheckIn, PhotoComment } from '../types/mapo';
 import { formatDateTimeVN, MOOD_META } from '../services/imageProcessor';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
@@ -12,6 +23,7 @@ interface PhotoStoryModalProps {
   onAddReaction: (photoId: string, emoji: string) => void;
   onAddComment: (photoId: string, text: string) => void;
   onRouteToPhoto: (photo: PhotoCheckIn) => void;
+  onDeletePhoto: (photoId: string) => void;
 }
 
 const QUICK_REACTIONS = ['❤️', '🔥', '😍', '😮'];
@@ -33,13 +45,23 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
   onAddReaction,
   onAddComment,
   onRouteToPhoto,
+  onDeletePhoto,
 }) => {
   const [commentText, setCommentText] = useState('');
   const [floatingEmoji, setFloatingEmoji] = useState<string | null>(null);
+  const [isMuted, setIsMuted] = useState(true);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+  useEffect(() => {
+    setShowDeleteConfirm(false);
+    setIsMuted(true);
+  }, [photo?.id]);
 
   if (!photo) return null;
 
   const mood = MOOD_META[photo.mood];
+  const isVideo = photo.mediaType === 'video' && Boolean(photo.videoDataUrl);
+  const canDelete = photo.userId === 'current-user' || photo.userId === 'me';
 
   const handleReact = (emoji: string) => {
     onAddReaction(photo.id, emoji);
@@ -55,28 +77,46 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
     setCommentText('');
   };
 
+  const handleConfirmDelete = () => {
+    onDeletePhoto(photo.id);
+    setShowDeleteConfirm(false);
+    onClose();
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-fadeIn"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[92dvh] rounded-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border border-white/20 dark:border-slate-700 overflow-hidden flex flex-col"
+        className="relative w-full max-w-md max-h-[92dvh] rounded-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border border-white/20 dark:border-slate-700 overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Photo Hero Section */}
+        {/* Photo / Video Hero Section */}
         <div className="relative bg-slate-900 shrink-0">
-          <img
-            src={photo.imageDataUrl}
-            alt={photo.caption}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = FALLBACK_PHOTO_URLS.saigonSunset;
-            }}
-            className="w-full max-h-[46dvh] object-cover"
-          />
+          {isVideo ? (
+            <video
+              src={photo.videoDataUrl}
+              poster={photo.imageDataUrl}
+              autoPlay
+              loop
+              muted={isMuted}
+              playsInline
+              className="w-full max-h-[48dvh] object-cover bg-slate-950"
+            />
+          ) : (
+            <img
+              src={photo.imageDataUrl}
+              alt={photo.caption}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = FALLBACK_PHOTO_URLS.saigonSunset;
+              }}
+              className="w-full max-h-[48dvh] object-cover"
+            />
+          )}
 
-          {/* Top Author Overlay */}
-          <div className="absolute top-0 left-0 right-0 p-3.5 bg-gradient-to-b from-slate-950/80 to-transparent flex items-center justify-between">
+          {/* Top Author + Actions Overlay */}
+          <div className="absolute top-0 left-0 right-0 p-3.5 bg-gradient-to-b from-slate-950/80 to-transparent flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src={photo.userAvatar}
@@ -92,18 +132,31 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
               <span
-                className="px-2.5 py-1 rounded-full text-[11px] font-extrabold text-white shadow"
+                className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-[11px] font-extrabold text-white shadow"
                 style={{ backgroundColor: mood.color }}
               >
                 {mood.badgeText}
               </span>
+
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  aria-label="Xóa kỷ niệm này"
+                  title="Xóa bài check-in"
+                  className="w-9 h-9 rounded-full bg-[#FF5A36]/90 hover:bg-[#FF5A36] text-white flex items-center justify-center shadow backdrop-blur-md transition-transform active:scale-95"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Đóng story ảnh"
-                className="w-9 h-9 rounded-full bg-slate-900/60 text-white hover:bg-slate-900 flex items-center justify-center backdrop-blur-md"
+                aria-label="Đóng story"
+                className="w-9 h-9 rounded-full bg-slate-900/65 text-white hover:bg-slate-900 flex items-center justify-center backdrop-blur-md"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -117,13 +170,29 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
             </div>
           )}
 
-          {/* Bottom Location Tag */}
-          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
-            <div className="px-3 py-1.5 rounded-full bg-slate-950/70 backdrop-blur-md text-white text-xs font-bold flex items-center gap-1.5 max-w-full">
-              <MapPin className="w-3.5 h-3.5 text-mapo-accent shrink-0" />
-              <span className="truncate">{photo.locationName}</span>
+          {/* Video Controls Overlay (only on video so static image Canvas watermark stays completely clean) */}
+          {isVideo && (
+            <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+              <div className="px-3 py-1.5 rounded-full bg-slate-950/70 backdrop-blur-md text-white text-xs font-bold flex items-center gap-1.5 max-w-[75%]">
+                <Video className="w-3.5 h-3.5 text-mapo-alert shrink-0" />
+                <span className="truncate">{photo.locationName}</span>
+                {photo.durationSeconds && (
+                  <span className="text-[10px] text-sky-300 font-mono shrink-0">
+                    • {photo.durationSeconds}s
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsMuted((m) => !m)}
+                aria-label={isMuted ? 'Bật âm thanh video' : 'Tắt âm thanh video'}
+                className="w-9 h-9 rounded-full bg-slate-950/70 hover:bg-slate-900 text-white backdrop-blur-md flex items-center justify-center shrink-0"
+              >
+                {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Details, Reactions, Comments & Route CTA */}
@@ -132,7 +201,12 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
             <p className="text-sm font-bold text-slate-900 dark:text-white leading-relaxed">
               {photo.caption}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">{formatDateTimeVN(photo.timestamp)}</p>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              <MapPin className="w-3.5 h-3.5 text-mapo-primary shrink-0" />
+              <span className="truncate font-semibold">{photo.locationName}</span>
+              <span>•</span>
+              <span className="shrink-0">{formatDateTimeVN(photo.timestamp)}</span>
+            </div>
           </div>
 
           {/* Like + Quick Emoji Reactions Bar */}
@@ -227,6 +301,41 @@ export const PhotoStoryModal: React.FC<PhotoStoryModalProps> = ({
             <span>Dẫn đường tới điểm check-in này</span>
           </button>
         </div>
+
+        {/* Delete Confirmation Dialog Overlay */}
+        {showDeleteConfirm && (
+          <div className="absolute inset-0 z-20 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-5 animate-fadeIn">
+            <div className="w-full max-w-xs rounded-3xl bg-white dark:bg-mapo-surfaceDark p-5 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-orange-100 dark:bg-orange-950/70 text-[#FF5A36] flex items-center justify-center">
+                <Trash2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Xóa kỷ niệm này khỏi bản đồ?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                  Hành động này không thể hoàn tác. Ghim trên bản đồ và dữ liệu lưu trữ sẽ bị gỡ bỏ ngay lập tức.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(false)}
+                  className="h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDelete}
+                  className="h-11 rounded-2xl bg-[#FF5A36] hover:bg-orange-600 text-white font-extrabold text-xs shadow-lg shadow-orange-500/30"
+                >
+                  Xóa ngay
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -7,12 +7,17 @@ export interface GeoPoint {
 
 export type PhotoMood = 'chill' | 'scenic' | 'food' | 'alert';
 
+export type PhotoMediaType = 'image' | 'video';
+
 export interface PhotoCheckIn {
   id: string;
   userId: string;
   userName: string;
   userAvatar: string;
+  mediaType: PhotoMediaType;
   imageDataUrl: string;
+  videoDataUrl?: string;
+  durationSeconds?: number;
   caption: string;
   mood: PhotoMood;
   locationName: string;

@@ -7,9 +7,11 @@ import {
   Download,
   Loader2,
   MapPin,
+  Play,
   Route,
   Share2,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { PhotoCheckIn } from '../types/mapo';
@@ -23,7 +25,12 @@ interface TravelTimelineSheetProps {
   userName: string;
   onClose: () => void;
   onSelectPhoto: (photo: PhotoCheckIn) => void;
+  onDeletePhoto: (photoId: string) => void;
   onNotify: (title: string, subtitle?: string) => void;
+}
+
+function isUserOwned(photo: PhotoCheckIn): boolean {
+  return photo.userId === 'current-user' || photo.userId === 'me';
 }
 
 export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
@@ -33,17 +40,19 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
   userName,
   onClose,
   onSelectPhoto,
+  onDeletePhoto,
   onNotify,
 }) => {
   const [filter, setFilter] = useState<'all' | 'mine'>('all');
   const [isGeneratingCard, setIsGeneratingCard] = useState(false);
   const [shareCardUrl, setShareCardUrl] = useState<string | null>(null);
   const [shareCardBlob, setShareCardBlob] = useState<Blob | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const displayedPhotos = filter === 'mine' ? photos.filter((p) => p.userId === 'me') : photos;
-  const myCount = photos.filter((p) => p.userId === 'me').length;
+  const displayedPhotos = filter === 'mine' ? photos.filter(isUserOwned) : photos;
+  const myCount = photos.filter(isUserOwned).length;
 
   const handleGenerateShareCard = async () => {
     setIsGeneratingCard(true);
@@ -105,7 +114,7 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
         return;
       }
     } catch {
-      // Fall back to direct download if user canceled or unsupported
+      // Fall back to direct download
     }
     handleDownloadCard();
   };
@@ -117,7 +126,7 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
         onClick={onClose}
       >
         <div
-          className="w-full max-w-lg max-h-[84dvh] rounded-t-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border-t border-white/60 dark:border-slate-700 flex flex-col animate-slideUp safe-bottom"
+          className="relative w-full max-w-lg max-h-[84dvh] rounded-t-[32px] bg-white dark:bg-mapo-surfaceDark shadow-2xl border-t border-white/60 dark:border-slate-700 flex flex-col animate-slideUp safe-bottom overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Drag Handle */}
@@ -138,7 +147,7 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
                   Nhật Ký Hành Trình
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Lưu giữ mọi tọa độ & khoảnh khắc du lịch
+                  Lưu giữ mọi tọa độ, ảnh & video du lịch
                 </p>
               </div>
             </div>
@@ -180,7 +189,7 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
                   {myCount}
                 </p>
                 <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
-                  Ảnh của tôi
+                  Của tôi
                 </p>
               </div>
             </div>
@@ -229,12 +238,15 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
             {/* Vertical Timeline List */}
             {displayedPhotos.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-                Bạn chưa chụp ảnh check-in cá nhân nào. Hãy bấm nút Camera giữa thanh đáy để ghi lại khoảnh khắc đầu tiên!
+                Bạn chưa chụp ảnh hoặc quay video check-in cá nhân nào. Hãy bấm nút Camera giữa thanh đáy để ghi lại khoảnh khắc đầu tiên!
               </div>
             ) : (
               <div className="relative pl-5 space-y-3 before:content-[''] before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-0.5 before:bg-sky-200 dark:before:bg-slate-700">
                 {displayedPhotos.map((item) => {
                   const mood = MOOD_META[item.mood];
+                  const isVideo = item.mediaType === 'video';
+                  const owned = isUserOwned(item);
+
                   return (
                     <div
                       key={item.id}
@@ -247,18 +259,33 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
                       {/* Timeline Node Dot */}
                       <span
                         className="absolute -left-[20px] w-3.5 h-3.5 rounded-full border-2 border-white dark:border-mapo-surfaceDark shadow"
-                        style={{ backgroundColor: mood.color }}
+                        style={{ backgroundColor: isVideo ? '#FF5A36' : mood.color }}
                       />
 
-                      <img
-                        src={item.imageDataUrl}
-                        alt={item.locationName}
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).src =
-                            FALLBACK_PHOTO_URLS.saigonSunset;
-                        }}
-                        className="w-16 h-16 rounded-xl object-cover shrink-0 bg-slate-900"
-                      />
+                      {/* Thumbnail with Video Play Badge */}
+                      <div className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 bg-slate-900">
+                        <img
+                          src={item.imageDataUrl}
+                          alt={item.locationName}
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src =
+                              FALLBACK_PHOTO_URLS.saigonSunset;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        {isVideo && (
+                          <div className="absolute inset-0 bg-slate-950/25 flex items-center justify-center">
+                            <span className="w-7 h-7 rounded-full bg-[#FF5A36] text-white flex items-center justify-center shadow">
+                              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                            </span>
+                          </div>
+                        )}
+                        {isVideo && item.durationSeconds && (
+                          <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-white">
+                            {item.durationSeconds}s
+                          </span>
+                        )}
+                      </div>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
@@ -279,12 +306,66 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
                           </span>
                         </div>
                       </div>
+
+                      {/* Quick Delete Button for user's own check-ins */}
+                      {owned && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteId(item.id);
+                          }}
+                          aria-label="Xóa kỷ niệm"
+                          title="Xóa điểm check-in"
+                          className="shrink-0 w-8 h-8 rounded-xl bg-orange-50 dark:bg-orange-950/60 hover:bg-[#FF5A36] text-[#FF5A36] hover:text-white flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
           </div>
+
+          {/* Delete Confirmation Overlay */}
+          {pendingDeleteId && (
+            <div className="absolute inset-0 z-20 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-5 animate-fadeIn">
+              <div className="w-full max-w-xs rounded-3xl bg-white dark:bg-mapo-surfaceDark p-5 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4 text-center">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-orange-100 dark:bg-orange-950/70 text-[#FF5A36] flex items-center justify-center">
+                  <Trash2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Xóa kỷ niệm này khỏi bản đồ?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                    Hành động này không thể hoàn tác.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteId(null)}
+                    className="h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeletePhoto(pendingDeleteId);
+                      setPendingDeleteId(null);
+                    }}
+                    className="h-11 rounded-2xl bg-[#FF5A36] hover:bg-orange-600 text-white font-extrabold text-xs shadow-lg shadow-orange-500/30"
+                  >
+                    Xóa ngay
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

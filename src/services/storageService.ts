@@ -24,6 +24,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
 };
 
+function normalizePhoto(item: PhotoCheckIn): PhotoCheckIn {
+  return {
+    ...item,
+    mediaType: item.mediaType ?? 'image',
+  };
+}
+
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -42,6 +49,19 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+function saveFallbackToLocalStorage(photos: PhotoCheckIn[]): void {
+  try {
+    // Strip large videoDataUrl blobs from localStorage fallback to prevent QuotaExceededError
+    const compact = photos.slice(0, 12).map((p) => ({
+      ...p,
+      videoDataUrl: p.mediaType === 'video' ? undefined : p.videoDataUrl,
+    }));
+    localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(compact));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
 export async function loadStoredPhotos(): Promise<PhotoCheckIn[] | null> {
   try {
     const db = await openDatabase();
@@ -50,7 +70,7 @@ export async function loadStoredPhotos(): Promise<PhotoCheckIn[] | null> {
       const store = tx.objectStore(STORE_PHOTOS);
       const req = store.getAll();
       req.onsuccess = () => {
-        const list = (req.result as PhotoCheckIn[]) ?? [];
+        const list = ((req.result as PhotoCheckIn[]) ?? []).map(normalizePhoto);
         if (list.length === 0) {
           resolve(null);
         } else {
@@ -63,7 +83,7 @@ export async function loadStoredPhotos(): Promise<PhotoCheckIn[] | null> {
     try {
       const raw = localStorage.getItem(KEY_PHOTOS_FALLBACK);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as PhotoCheckIn[];
+      const parsed = (JSON.parse(raw) as PhotoCheckIn[]).map(normalizePhoto);
       return parsed.length > 0 ? parsed : null;
     } catch {
       return null;
@@ -79,37 +99,59 @@ export async function saveAllPhotos(photos: PhotoCheckIn[]): Promise<void> {
       const store = tx.objectStore(STORE_PHOTOS);
       store.clear();
       for (const photo of photos) {
-        store.put(photo);
+        store.put(normalizePhoto(photo));
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    try {
-      localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(photos.slice(0, 15)));
-    } catch {
-      // Ignore quota errors gracefully
-    }
+    saveFallbackToLocalStorage(photos);
   }
 }
 
 export async function upsertPhoto(photo: PhotoCheckIn): Promise<void> {
+  const normalized = normalizePhoto(photo);
   try {
     const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_PHOTOS, 'readwrite');
-      tx.objectStore(STORE_PHOTOS).put(photo);
+      tx.objectStore(STORE_PHOTOS).put(normalized);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
     try {
       const current = await loadStoredPhotos();
-      const merged = [photo, ...(current ?? []).filter((p) => p.id !== photo.id)];
-      localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(merged.slice(0, 15)));
+      const merged = [normalized, ...(current ?? []).filter((p) => p.id !== normalized.id)];
+      saveFallbackToLocalStorage(merged);
     } catch {
       // Ignore
     }
+  }
+}
+
+export async function deleteCheckIn(id: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PHOTOS, 'readwrite');
+      tx.objectStore(STORE_PHOTOS).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const raw = localStorage.getItem(KEY_PHOTOS_FALLBACK);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PhotoCheckIn[];
+      const filtered = parsed.filter((p) => p.id !== id);
+      localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(filtered));
+    }
+  } catch {
+    // Ignore
   }
 }
 
@@ -119,7 +161,6 @@ export function loadSettings(): AppSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings> & { mapStyle?: string };
 
-    // Seamless migration from legacy mapStyle key if present
     let themeMode = parsed.themeMode ?? DEFAULT_SETTINGS.themeMode;
     let mapBaseType = parsed.mapBaseType ?? DEFAULT_SETTINGS.mapBaseType;
     if (!parsed.themeMode && parsed.mapStyle === 'dark') {

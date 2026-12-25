@@ -513,8 +513,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
       const badge = document.createElement('div');
       badge.className = 'mapo-photo-mood';
-      badge.style.backgroundColor = mood.color;
-      badge.textContent = mood.emoji;
+      if (photo.mediaType === 'video') {
+        badge.style.backgroundColor = '#FF5A36';
+        badge.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M8 5v14l11-7z"/></svg>`;
+      } else {
+        badge.style.backgroundColor = mood.color;
+        badge.textContent = mood.emoji;
+      }
 
       const tip = document.createElement('div');
       tip.className = 'mapo-photo-tip';
