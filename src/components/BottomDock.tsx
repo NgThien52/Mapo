@@ -78,12 +78,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             className={`flex flex-col items-center justify-center gap-0.5 w-24 py-1.5 rounded-2xl active:scale-95 transition-all ${navItemClass}`}
           >
             <div className="relative">
-              <Users className="w-5 h-5 stroke-[2.2]" />
-              <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-mapo-primary text-white text-[10px] font-extrabold flex items-center justify-center shadow">
+              <Users className="w-6 h-6 stroke-[2.2]" />
+              <span className="absolute -top-1.5 -right-2.5 min-w-[19px] h-[19px] px-1 rounded-full bg-mapo-primary text-white text-[11px] font-extrabold flex items-center justify-center shadow">
                 {friendCount}
               </span>
             </div>
-            <span className="text-xs font-semibold">Bạn bè</span>
+            <span className="text-[13px] font-semibold">Bạn bè</span>
           </button>
 
           {/* Center Instant Check-in Camera Button (Locket-inspired) */}
@@ -91,7 +91,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             type="button"
             onClick={onOpenCamera}
             aria-label="Chụp ảnh hoặc quay video Check-in"
-            className={`relative -mt-8 w-[68px] h-[68px] rounded-full bg-gradient-to-tr from-[#0284C7] via-[#0EA5E9] to-cyan-400 text-white shadow-xl shadow-sky-500/45 ring-4 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
+            className={`relative -mt-8 w-16 h-16 rounded-full bg-gradient-to-tr from-[#0284C7] via-[#0EA5E9] to-cyan-400 text-white shadow-xl shadow-sky-500/45 ring-4 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform ${
               isDarkSurface ? 'ring-slate-900' : 'ring-white'
             }`}
           >
@@ -106,12 +106,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             className={`flex flex-col items-center justify-center gap-0.5 w-24 py-1.5 rounded-2xl active:scale-95 transition-all ${navItemClass}`}
           >
             <div className="relative">
-              <BookOpen className="w-5 h-5 stroke-[2.2]" />
-              <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-mapo-accent text-slate-900 text-[10px] font-extrabold flex items-center justify-center shadow">
+              <BookOpen className="w-6 h-6 stroke-[2.2]" />
+              <span className="absolute -top-1.5 -right-2.5 min-w-[19px] h-[19px] px-1 rounded-full bg-mapo-accent text-slate-900 text-[11px] font-extrabold flex items-center justify-center shadow">
                 {photoCount}
               </span>
             </div>
-            <span className="text-xs font-semibold">Nhật ký</span>
+            <span className="text-[13px] font-semibold">Nhật ký</span>
           </button>
         </div>
       </nav>

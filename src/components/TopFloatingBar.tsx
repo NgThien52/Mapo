@@ -171,7 +171,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
               onFocus={() => results.length > 0 && setIsDropdownOpen(true)}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Tìm địa điểm, quán chill, điểm đến..."
-              className={`w-full bg-transparent text-sm font-semibold focus:outline-none ${
+              className={`w-full bg-transparent text-[15px] font-semibold focus:outline-none ${
                 isDarkSurface
                   ? 'text-white placeholder:text-slate-300'
                   : 'text-slate-900 placeholder:text-slate-500'
@@ -208,7 +208,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
             >
               {results.length === 0 ? (
                 <div
-                  className={`px-4 py-4 text-center text-xs ${
+                  className={`px-4 py-4 text-center text-sm ${
                     isDarkSurface ? 'text-slate-300' : 'text-slate-600'
                   }`}
                 >
@@ -241,18 +241,18 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <p
-                                className={`text-sm font-bold truncate ${
+                                className={`text-[15px] font-semibold truncate ${
                                   isDarkSurface ? 'text-white' : 'text-slate-900'
                                 }`}
                               >
                                 {place.name}
                               </p>
-                              <span className="shrink-0 text-[11px] font-bold text-mapo-primary bg-sky-50 dark:bg-sky-950/80 px-2 py-0.5 rounded-full">
+                              <span className="shrink-0 text-xs font-bold text-mapo-primary bg-sky-50 dark:bg-sky-950/80 px-2 py-0.5 rounded-full">
                                 {formatDistance(distMeters, distanceUnit)}
                               </span>
                             </div>
                             <p
-                              className={`text-xs truncate mt-0.5 ${
+                              className={`text-[13px] truncate mt-0.5 ${
                                 isDarkSurface ? 'text-slate-300' : 'text-slate-600'
                               }`}
                             >
@@ -279,7 +279,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
             }}
             aria-label="Mở Guide & Demo Lab"
             title="Hướng dẫn tính năng & Phòng Lab mô phỏng"
-            className={`relative h-12 px-3 rounded-2xl flex items-center gap-1.5 font-extrabold text-xs active:scale-95 transition-all ${surfaceClass}`}
+            className={`relative h-12 px-3 rounded-2xl flex items-center gap-1.5 font-extrabold text-[13px] active:scale-95 transition-all ${surfaceClass}`}
           >
             <BookOpen strokeWidth={2.25} className="w-4 h-4 text-mapo-primary shrink-0" />
             <span className="hidden xs:inline sm:inline">Guide</span>

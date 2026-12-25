@@ -10,12 +10,19 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Type,
   User,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AppSettings, DistanceUnit, ThemeMode, UserIdentity } from '../types/mapo';
+import type {
+  AppSettings,
+  DistanceUnit,
+  ThemeMode,
+  UiTextScaleMode,
+  UserIdentity,
+} from '../types/mapo';
 import { APP_VERSION, checkOtaUpdateManual } from '../services/otaService';
 import { AVATAR_PRESETS } from '../services/socialSyncService';
 
@@ -262,6 +269,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 />
               </button>
+            </div>
+
+            {/* UI & Map Text Scale (Standard / Large) */}
+            <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
+              <div className="flex items-center gap-2.5">
+                <Type className="w-4 h-4 text-mapo-primary" />
+                <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                  Cỡ chữ hiển thị
+                </span>
+              </div>
+              <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                {(
+                  [
+                    { id: 'standard', label: 'Tiêu chuẩn' },
+                    { id: 'large', label: 'Lớn' },
+                  ] as Array<{ id: UiTextScaleMode; label: string }>
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ uiTextScale: mode.id })}
+                    className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-colors ${
+                      settings.uiTextScale === mode.id
+                        ? 'bg-mapo-primary text-white'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Distance Units */}

@@ -8,11 +8,13 @@ import type {
   HighDpiTileConfig,
   MapBaseType,
   MapColorPaletteConfig,
+  MapLabelScaleConfig,
   MapZoomConstraints,
   RouteData,
   RouteStep,
   RouteStepDetail,
   SearchPlaceResult,
+  UiTextScaleMode,
 } from '../types/mapo';
 
 export const DEFAULT_CENTER: GeoPoint = {
@@ -21,10 +23,24 @@ export const DEFAULT_CENTER: GeoPoint = {
 };
 
 export const HIGH_DPI_TILE_CONFIG: HighDpiTileConfig = {
-  tileSize: 256,
+  tileSize: 512,
   scale: 2,
   maxzoom: 19,
 };
+
+export function getMapLabelScaleConfig(mode: UiTextScaleMode = 'standard'): MapLabelScaleConfig {
+  return mode === 'large'
+    ? {
+        rasterTileSize: 512,
+        roadLabelMultiplier: 1.45,
+        poiLabelMultiplier: 1.4,
+      }
+    : {
+        rasterTileSize: 512,
+        roadLabelMultiplier: 1.28,
+        poiLabelMultiplier: 1.22,
+      };
+}
 
 export function getZoomConstraints(_baseType: MapBaseType): MapZoomConstraints {
   return {
@@ -152,18 +168,75 @@ function safeSetPaint(
   }
 }
 
+// Cache original symbol text-size per map instance so toggling standard <-> large never compounds
+const originalTextSizeCache = new WeakMap<maplibregl.Map, Map<string, unknown>>();
+
+function boostVectorTextSize(
+  map: maplibregl.Map,
+  layerId: string,
+  isRoad: boolean,
+  scaleConfig: MapLabelScaleConfig
+): void {
+  let cache = originalTextSizeCache.get(map);
+  if (!cache) {
+    cache = new Map<string, unknown>();
+    originalTextSizeCache.set(map, cache);
+  }
+
+  let baseSize: unknown;
+  if (cache.has(layerId)) {
+    baseSize = cache.get(layerId);
+  } else {
+    try {
+      baseSize = map.getLayoutProperty(layerId, 'text-size');
+      cache.set(layerId, baseSize);
+    } catch {
+      return;
+    }
+  }
+
+  const multiplier = isRoad ? scaleConfig.roadLabelMultiplier : scaleConfig.poiLabelMultiplier;
+  const minPx = isRoad ? 12.5 : 12;
+
+  try {
+    if (typeof baseSize === 'number') {
+      map.setLayoutProperty(layerId, 'text-size', Math.max(minPx, Math.round(baseSize * multiplier * 10) / 10));
+    } else if (Array.isArray(baseSize)) {
+      map.setLayoutProperty(layerId, 'text-size', ['max', minPx, ['*', ['to-number', baseSize, 12], multiplier]]);
+    } else if (baseSize && typeof baseSize === 'object' && 'stops' in (baseSize as Record<string, unknown>)) {
+      const legacy = baseSize as { base?: number; stops: Array<[number, number]> };
+      const scaledStops = legacy.stops.map(([z, sz]) => [
+        z,
+        Math.max(minPx, Math.round(sz * multiplier * 10) / 10),
+      ]);
+      map.setLayoutProperty(layerId, 'text-size', { ...legacy, stops: scaledStops });
+    } else {
+      map.setLayoutProperty(layerId, 'text-size', Math.max(minPx, Math.round(12 * multiplier)));
+    }
+  } catch {
+    // Ignore layers without text-size support
+  }
+}
+
+export function clearMapTextSizeCache(map: maplibregl.Map): void {
+  originalTextSizeCache.delete(map);
+}
+
 /**
- * Real-time Google Maps-calibrated color grading for OpenFreeMap vector layers.
- * Light mode: cool neutral gray/mint/sky palette without warm yellow cast.
- * Dark mode: balanced night slate with elevated road visibility & crisp white labels.
+ * Real-time Google Maps-calibrated color grading & typography scaling for OpenFreeMap vector layers.
  */
-export function tuneMapStyleLayers(map: maplibregl.Map, isDark: boolean): boolean {
+export function tuneMapStyleLayers(
+  map: maplibregl.Map,
+  isDark: boolean,
+  textScaleMode: UiTextScaleMode = 'standard'
+): boolean {
   const style = map.getStyle();
   if (!style || !Array.isArray(style.layers) || style.layers.length === 0) {
     return false;
   }
 
   const palette = isDark ? DARK_MAP_PALETTE : LIGHT_MAP_PALETTE;
+  const labelScale = getMapLabelScaleConfig(textScaleMode);
 
   for (const layer of style.layers) {
     const id = layer.id.toLowerCase();
@@ -269,6 +342,13 @@ export function tuneMapStyleLayers(map: maplibregl.Map, isDark: boolean): boolea
         id.includes('water') ||
         id.includes('park') ||
         id.includes('minor');
+      const isRoadLabel =
+        id.includes('road') ||
+        id.includes('street') ||
+        id.includes('highway') ||
+        id.includes('motorway') ||
+        id.includes('path');
+
       safeSetPaint(
         map,
         layer.id,
@@ -276,8 +356,10 @@ export function tuneMapStyleLayers(map: maplibregl.Map, isDark: boolean): boolea
         isSecondary ? palette.labelSecondary : palette.labelPrimary
       );
       safeSetPaint(map, layer.id, 'text-halo-color', palette.labelHalo);
-      safeSetPaint(map, layer.id, 'text-halo-width', 1.6);
+      safeSetPaint(map, layer.id, 'text-halo-width', 1.8);
       safeSetPaint(map, layer.id, 'text-halo-blur', 0.3);
+
+      boostVectorTextSize(map, layer.id, isRoadLabel, labelScale);
     }
   }
 

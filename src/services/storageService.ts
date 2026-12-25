@@ -16,6 +16,7 @@ const KEY_COMMENTS = 'mapo_comments_v1';
 const KEY_DISTANCE_KM = 'mapo_total_distance_km_v1';
 const KEY_USER_IDENTITY = 'mapo_user_identity_v1';
 const KEY_REAL_FRIENDS = 'mapo_real_friends_v1';
+const KEY_UI_TEXT_SCALE = 'mapo_ui_text_scale';
 
 const LEGACY_MOCK_IDS = new Set([
   'photo-hcm-1',
@@ -35,6 +36,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     scenicAlerts: true,
   },
   distanceUnit: 'metric',
+  uiTextScale: 'standard',
   soundEnabled: true,
   userName: 'Mapo Explorer',
   userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
@@ -243,11 +245,16 @@ export function loadSettings(): AppSettings {
       mapBaseType = 'satellite';
     }
 
+    const storedTextScale = localStorage.getItem(KEY_UI_TEXT_SCALE);
+    const uiTextScale =
+      parsed.uiTextScale === 'large' || storedTextScale === 'large' ? 'large' : 'standard';
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       themeMode,
       mapBaseType,
+      uiTextScale,
       overlays: {
         ...DEFAULT_SETTINGS.overlays,
         ...(parsed.overlays ?? {}),
@@ -261,6 +268,7 @@ export function loadSettings(): AppSettings {
 export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(KEY_SETTINGS, JSON.stringify(settings));
+    localStorage.setItem(KEY_UI_TEXT_SCALE, settings.uiTextScale);
   } catch {
     // Ignore
   }

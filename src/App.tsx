@@ -235,13 +235,18 @@ export const App: React.FC = () => {
   const surfaceContrast: SurfaceContrastMode =
     resolvedTheme === 'dark' || settings.mapBaseType === 'satellite' ? 'dark-glass' : 'light-glass';
 
-  // Sync Tailwind dark class & persist settings
+  // Sync Tailwind dark class, root text scale & persist settings
   useEffect(() => {
     const root = document.documentElement;
     if (resolvedTheme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    if (settings.uiTextScale === 'large') {
+      root.classList.add('mapo-text-large');
+    } else {
+      root.classList.remove('mapo-text-large');
     }
     saveSettings(settings);
   }, [resolvedTheme, settings]);
@@ -1071,6 +1076,7 @@ export const App: React.FC = () => {
       <MapCanvas
         mapBaseType={settings.mapBaseType}
         resolvedTheme={resolvedTheme}
+        uiTextScale={settings.uiTextScale}
         overlays={settings.overlays}
         measureState={measureState}
         userLocation={navState ? { ...navState.snappedCoords, heading: navState.headingDegrees } : userLocation}

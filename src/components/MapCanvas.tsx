@@ -10,8 +10,10 @@ import type {
   PhotoCheckIn,
   RoadAlert,
   RouteData,
+  UiTextScaleMode,
 } from '../types/mapo';
 import {
+  clearMapTextSizeCache,
   getFallbackOsmStyleSpec,
   getMapStyleSpec,
   getZoomConstraints,
@@ -35,6 +37,7 @@ export interface CameraTarget {
 interface MapCanvasProps {
   mapBaseType: MapBaseType;
   resolvedTheme: 'light' | 'dark';
+  uiTextScale: UiTextScaleMode;
   overlays: MapOverlaysState;
   measureState: MeasureState;
   userLocation: GeoPoint;
@@ -69,6 +72,7 @@ const MEASURE_POINTS_LAYER_ID = 'mapo-measure-points-layer';
 export const MapCanvas: React.FC<MapCanvasProps> = ({
   mapBaseType,
   resolvedTheme,
+  uiTextScale,
   overlays,
   measureState,
   userLocation,
@@ -91,9 +95,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
 
   const styleKey = `${mapBaseType}:${mapBaseType === 'default' ? resolvedTheme : 'fixed'}`;
+  const gradingKey = `${styleKey}:${uiTextScale}`;
   const styleKeyRef = useRef<string>(styleKey);
+  const gradingKeyRef = useRef<string>(gradingKey);
   const baseTypeRef = useRef<MapBaseType>(mapBaseType);
   const resolvedThemeRef = useRef<'light' | 'dark'>(resolvedTheme);
+  const uiTextScaleRef = useRef<UiTextScaleMode>(uiTextScale);
   const isGradingAppliedRef = useRef<string | null>(null);
   const routeRef = useRef<RouteData | null>(route);
   const overlaysRef = useRef<MapOverlaysState>(overlays);
@@ -113,6 +120,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   baseTypeRef.current = mapBaseType;
   resolvedThemeRef.current = resolvedTheme;
+  uiTextScaleRef.current = uiTextScale;
+  gradingKeyRef.current = gradingKey;
   routeRef.current = route;
   overlaysRef.current = overlays;
   measureRef.current = measureState;
@@ -323,9 +332,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     const applyGradingOnce = () => {
       if (baseTypeRef.current !== 'default' || fallbackAppliedRef.current) return;
-      if (isGradingAppliedRef.current === styleKeyRef.current) return;
-      isGradingAppliedRef.current = styleKeyRef.current;
-      tuneMapStyleLayers(map, resolvedThemeRef.current === 'dark');
+      if (isGradingAppliedRef.current === gradingKeyRef.current) return;
+      isGradingAppliedRef.current = gradingKeyRef.current;
+      tuneMapStyleLayers(map, resolvedThemeRef.current === 'dark', uiTextScaleRef.current);
     };
 
     map.on('load', () => {
@@ -419,8 +428,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     styleKeyRef.current = styleKey;
     isGradingAppliedRef.current = null;
     fallbackAppliedRef.current = false;
+    clearMapTextSizeCache(map);
     map.setStyle(getMapStyleSpec(mapBaseType, resolvedTheme), { diff: false });
   }, [styleKey, mapBaseType, resolvedTheme]);
+
+  // Re-apply vector text scale immediately when user switches Standard / Large in Settings
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapBaseType !== 'default' || fallbackAppliedRef.current) return;
+    if (!map.isStyleLoaded()) return;
+    if (isGradingAppliedRef.current === gradingKey) return;
+    isGradingAppliedRef.current = gradingKey;
+    tuneMapStyleLayers(map, resolvedTheme === 'dark', uiTextScale);
+  }, [uiTextScale, gradingKey, mapBaseType, resolvedTheme]);
 
   // Toggle Google Traffic Overlay dynamically
   useEffect(() => {

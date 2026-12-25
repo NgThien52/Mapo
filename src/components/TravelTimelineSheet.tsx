@@ -143,7 +143,7 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
                 className="w-10 h-10 rounded-2xl bg-sky-50 p-1 object-contain border border-sky-100"
               />
               <div>
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                   Nhật Ký Hành Trình
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -289,15 +289,15 @@ export const TravelTimelineSheet: React.FC<TravelTimelineSheetProps> = ({
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
-                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                             {item.locationName}
                           </p>
-                          <span className="shrink-0 text-[11px]">{mood.emoji}</span>
+                          <span className="shrink-0 text-xs">{mood.emoji}</span>
                         </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1 mt-0.5">
+                        <p className="text-[13px] text-slate-600 dark:text-slate-300 line-clamp-1 mt-0.5">
                           {item.caption}
                         </p>
-                        <div className="flex items-center gap-2 mt-1 text-[10px] font-semibold text-slate-400">
+                        <div className="flex items-center gap-2 mt-1 text-xs font-medium text-slate-400">
                           <span>{item.userName}</span>
                           <span>•</span>
                           <span className="inline-flex items-center gap-0.5">

@@ -215,6 +215,14 @@ export type SurfaceContrastMode = 'light-glass' | 'dark-glass';
 
 export type DistanceUnit = 'metric' | 'imperial';
 
+export type UiTextScaleMode = 'standard' | 'large';
+
+export interface MapLabelScaleConfig {
+  rasterTileSize: 512;
+  roadLabelMultiplier: number;
+  poiLabelMultiplier: number;
+}
+
 export interface MapOverlaysState {
   traffic: boolean;
   photoPins: boolean;
@@ -250,6 +258,7 @@ export interface AppSettings {
   mapBaseType: MapBaseType;
   overlays: MapOverlaysState;
   distanceUnit: DistanceUnit;
+  uiTextScale: UiTextScaleMode;
   soundEnabled: boolean;
   userName: string;
   userAvatar: string;
