@@ -1,3 +1,4 @@
+import 'maplibre-gl/dist/maplibre-gl.css';
 import React, { useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import type {
@@ -370,34 +371,40 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   }, [measureState]);
 
   // Update User GPS marker (pulse radar or 3D navigation arrow)
+  // Outer rootEl stays clean without transform/position overrides; innerEl renders visuals
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (!userMarkerRef.current) {
-      const el = document.createElement('div');
-      el.className = 'mapo-user-marker';
-      el.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
-      userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
+      const rootEl = document.createElement('div');
+      const innerEl = document.createElement('div');
+      innerEl.className = 'mapo-user-marker';
+      innerEl.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
+      rootEl.appendChild(innerEl);
+
+      userMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'center' })
         .setLngLat([userLocation.lng, userLocation.lat])
         .addTo(map);
     } else {
       userMarkerRef.current.setLngLat([userLocation.lng, userLocation.lat]);
     }
 
-    const markerEl = userMarkerRef.current.getElement();
-    if (isNavigating) {
-      const heading = userLocation.heading ?? 0;
-      markerEl.innerHTML = `
-        <div class="mapo-user-pulse"></div>
-        <div class="mapo-user-nav-arrow" style="transform: rotate(${heading}deg)">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
-            <path d="M12 2L19 21L12 17L5 21L12 2Z" />
-          </svg>
-        </div>
-      `;
-    } else {
-      markerEl.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
+    const innerEl = userMarkerRef.current.getElement().firstElementChild as HTMLElement | null;
+    if (innerEl) {
+      if (isNavigating) {
+        const heading = userLocation.heading ?? 0;
+        innerEl.innerHTML = `
+          <div class="mapo-user-pulse"></div>
+          <div class="mapo-user-nav-arrow" style="transform: rotate(${heading}deg)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+              <path d="M12 2L19 21L12 17L5 21L12 2Z" />
+            </svg>
+          </div>
+        `;
+      } else {
+        innerEl.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
+      }
     }
 
     if (isNavigating) {
@@ -458,15 +465,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     destMarkerRef.current = null;
 
     if (route && route.coordinates.length > 0) {
-      const destEl = document.createElement('div');
-      destEl.className = 'flex flex-col items-center';
-      destEl.innerHTML = `
+      const rootEl = document.createElement('div');
+      const innerEl = document.createElement('div');
+      innerEl.className = 'flex flex-col items-center';
+      innerEl.innerHTML = `
         <div style="background:#FF5A36;color:white;font-size:11px;font-weight:700;padding:3px 9px;border-radius:9999px;box-shadow:0 4px 12px rgba(255,90,54,0.45);margin-bottom:4px;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis;">
           ${route.destinationName}
         </div>
         <div style="width:18px;height:18px;border-radius:9999px;background:#FF5A36;border:3px solid white;box-shadow:0 4px 12px rgba(15,23,42,0.4);"></div>
       `;
-      destMarkerRef.current = new maplibregl.Marker({ element: destEl, anchor: 'bottom' })
+      rootEl.appendChild(innerEl);
+      destMarkerRef.current = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
         .setLngLat([route.destinationCoords.lng, route.destinationCoords.lat])
         .addTo(map);
 
@@ -495,9 +504,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     photos.forEach((photo) => {
       const mood = MOOD_META[photo.mood];
-      const el = document.createElement('div');
-      el.className = 'mapo-photo-pin';
-      el.setAttribute('aria-label', `${photo.userName} check-in tại ${photo.locationName}`);
+      const rootEl = document.createElement('div');
+      const innerEl = document.createElement('div');
+      innerEl.className = 'mapo-photo-pin';
+      innerEl.setAttribute('aria-label', `${photo.userName} check-in tại ${photo.locationName}`);
 
       const frame = document.createElement('div');
       frame.className = 'mapo-photo-frame';
@@ -524,17 +534,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const tip = document.createElement('div');
       tip.className = 'mapo-photo-tip';
 
-      el.appendChild(badge);
-      el.appendChild(frame);
-      el.appendChild(tip);
+      innerEl.appendChild(badge);
+      innerEl.appendChild(frame);
+      innerEl.appendChild(tip);
 
-      el.addEventListener('click', (e) => {
+      innerEl.addEventListener('click', (e) => {
         if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectPhoto(photo);
       });
 
-      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      rootEl.appendChild(innerEl);
+
+      const marker = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
         .setLngLat([photo.coords.lng, photo.coords.lat])
         .addTo(map);
       photoMarkersRef.current.push(marker);
@@ -552,8 +564,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (!overlays.friendRadar) return;
 
     friends.forEach((friend) => {
-      const el = document.createElement('div');
-      el.className = 'mapo-friend-pin';
+      const rootEl = document.createElement('div');
+      const innerEl = document.createElement('div');
+      innerEl.className = 'mapo-friend-pin';
 
       const bubble = document.createElement('div');
       bubble.className = 'mapo-friend-bubble';
@@ -567,16 +580,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       img.alt = friend.name;
       avatarWrap.appendChild(img);
 
-      el.appendChild(bubble);
-      el.appendChild(avatarWrap);
+      innerEl.appendChild(bubble);
+      innerEl.appendChild(avatarWrap);
 
-      el.addEventListener('click', (e) => {
+      innerEl.addEventListener('click', (e) => {
         if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectFriend(friend);
       });
 
-      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      rootEl.appendChild(innerEl);
+
+      const marker = new maplibregl.Marker({ element: rootEl, anchor: 'bottom' })
         .setLngLat([friend.coords.lng, friend.coords.lat])
         .addTo(map);
       friendMarkersRef.current.push(marker);
@@ -594,27 +609,30 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (!overlays.scenicAlerts) return;
 
     alerts.forEach((alert) => {
-      const el = document.createElement('div');
-      el.className = 'mapo-alert-pin';
+      const rootEl = document.createElement('div');
+      const innerEl = document.createElement('div');
+      innerEl.className = 'mapo-alert-pin';
       if (alert.type === 'scenic_spot') {
-        el.style.backgroundColor = '#FACC15';
-        el.textContent = '🌅';
+        innerEl.style.backgroundColor = '#FACC15';
+        innerEl.textContent = '🌅';
       } else if (alert.type === 'camera') {
-        el.style.backgroundColor = '#FF5A36';
-        el.textContent = '📸';
+        innerEl.style.backgroundColor = '#FF5A36';
+        innerEl.textContent = '📸';
       } else {
-        el.style.backgroundColor = '#F97316';
-        el.textContent = '🚦';
+        innerEl.style.backgroundColor = '#F97316';
+        innerEl.textContent = '🚦';
       }
-      el.title = alert.title;
+      innerEl.title = alert.title;
 
-      el.addEventListener('click', (e) => {
+      innerEl.addEventListener('click', (e) => {
         if (measureRef.current.active) return;
         e.stopPropagation();
         onSelectAlert(alert);
       });
 
-      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+      rootEl.appendChild(innerEl);
+
+      const marker = new maplibregl.Marker({ element: rootEl, anchor: 'center' })
         .setLngLat([alert.coords.lng, alert.coords.lat])
         .addTo(map);
       alertMarkersRef.current.push(marker);
