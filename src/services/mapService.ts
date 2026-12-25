@@ -11,6 +11,7 @@ import type {
   MapBaseType,
   MapColorPaletteConfig,
   MapLabelScaleConfig,
+  MapTapInspectResult,
   MapZoomConstraints,
   ParsedVnAddress,
   RouteData,
@@ -20,6 +21,7 @@ import type {
   SearchPlaceResult,
   UiTextScaleMode,
 } from '../types/mapo';
+import { detectTargetRegionInQuery } from '../data/vnRegions';
 
 export const DEFAULT_CENTER: GeoPoint = {
   lat: 10.7769,
@@ -755,7 +757,8 @@ export async function queryOverpassHouseAnchors(
 export function interpolateBetweenRealAnchors(
   anchors: HouseNumberAnchor[],
   houseNumberRaw: string,
-  fallbackStreetName: string
+  fallbackStreetName: string,
+  regionCityName?: string
 ): SearchPlaceResult | null {
   const targetNum = extractLeadingNumber(houseNumberRaw);
   if (!Number.isFinite(targetNum) || anchors.length === 0) return null;
@@ -781,7 +784,7 @@ export function interpolateBetweenRealAnchors(
       id: `overpass-exact-${closestExact.numericValue}-${closestExact.coords.lat.toFixed(5)}`,
       name: `${houseNumberRaw} ${roadTitle}`,
       address: normalizeVietnameseAddress(
-        [closestExact.ward, 'TP. Hồ Chí Minh'].filter(Boolean).join(', ')
+        [closestExact.ward, regionCityName].filter(Boolean).join(', ') || roadTitle
       ),
       coords: closestExact.coords,
       ward: closestExact.ward,
@@ -829,7 +832,7 @@ export function interpolateBetweenRealAnchors(
           id: `overpass-interp-${targetNum}-${coords.lat.toFixed(5)}`,
           name: `${houseNumberRaw} ${roadTitle}`,
           address: normalizeVietnameseAddress(
-            [lower.ward || upper.ward, 'TP. Hồ Chí Minh'].filter(Boolean).join(', ')
+            [lower.ward || upper.ward, regionCityName].filter(Boolean).join(', ') || roadTitle
           ),
           coords,
           ward: lower.ward || upper.ward,
@@ -846,10 +849,10 @@ export function interpolateBetweenRealAnchors(
 }
 
 /**
- * 3-Tier Real-Anchored Vietnamese Geocoding:
- * Tier 1: Goong Maps API (when user configures API key in Settings)
- * Tier 2: Overpass API real addr:housenumber anchors (exact ±6 or strict bracketed interpolation)
- * Tier 3: Honest Nominatim + Photon fallback (street_only — NEVER fabricates fake house pins on street centroids)
+ * 3-Tier Nationwide Real-Anchored Vietnamese Geocoding:
+ * - Detects target province/city anywhere in Vietnam (63 provinces + major cities) and shifts
+ *   search anchor, Overpass bbox, and Photon bias to that target region automatically.
+ * - Never appends user's local city onto remote province results.
  */
 export async function searchPlaces(
   query: string,
@@ -860,11 +863,14 @@ export async function searchPlaces(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
+  const { region: detectedRegion, strippedQuery } = detectTargetRegionInQuery(trimmed, near);
+  const searchAnchor = detectedRegion ? detectedRegion.center : near;
+
   // Tier 1: Optional Goong Maps Autocomplete
   if (geocoding?.provider === 'goong' && geocoding.goongApiKey.trim()) {
     const goongResults = await fetchGoongAutocomplete(
       trimmed,
-      near,
+      searchAnchor,
       geocoding.goongApiKey.trim(),
       signal
     );
@@ -873,27 +879,43 @@ export async function searchPlaces(
     }
   }
 
-  const parsed = parseVietnameseAddressQuery(trimmed);
-  const currentCity = 'Hồ Chí Minh';
+  const parsed = parseVietnameseAddressQuery(detectedRegion ? strippedQuery : trimmed);
+  const regionSuffix = detectedRegion ? detectedRegion.canonicalCityName : '';
+
+  const nomDirectQuery = detectedRegion
+    ? `${strippedQuery}, ${detectedRegion.canonicalCityName}, Việt Nam`
+    : trimmed;
 
   const nomDirectUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
-    trimmed
-  )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=10`;
+    nomDirectQuery
+  )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=12`;
 
-  const nomStreetUrl = parsed.houseNumber
+  const nomStreetQuery = parsed.houseNumber
+    ? regionSuffix
+      ? `Đường ${parsed.streetName}, ${regionSuffix}, Việt Nam`
+      : `${parsed.streetName}, ${parsed.wardOrDistrictHint || 'Việt Nam'}`
+    : null;
+
+  const nomStreetUrl = nomStreetQuery
     ? `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
-        `${parsed.streetName}, ${parsed.wardOrDistrictHint || currentCity}`
+        nomStreetQuery
       )}&format=jsonv2&addressdetails=1&countrycodes=vn&accept-language=vi&limit=12`
     : null;
 
+  const photonQuery = detectedRegion
+    ? `${parsed.houseNumber ? parsed.streetName : strippedQuery} ${detectedRegion.canonicalCityName}`
+    : parsed.houseNumber
+      ? parsed.streetName
+      : trimmed;
+
   const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(
-    parsed.houseNumber ? parsed.streetName : trimmed
-  )}&lat=${near.lat}&lon=${near.lng}&limit=10`;
+    photonQuery
+  )}&lat=${searchAnchor.lat}&lon=${searchAnchor.lng}&limit=10`;
 
   try {
     const [overpassRes, nomDirectRes, nomStreetRes, photonRes] = await Promise.allSettled([
       parsed.houseNumber
-        ? queryOverpassHouseAnchors(parsed.streetName, near, signal)
+        ? queryOverpassHouseAnchors(parsed.streetName, searchAnchor, signal)
         : Promise.resolve([] as HouseNumberAnchor[]),
       fetch(nomDirectUrl, { signal }).then((r) =>
         r.ok ? (r.json() as Promise<NominatimItem[]>) : []
@@ -925,7 +947,8 @@ export async function searchPlaces(
       anchoredMatch = interpolateBetweenRealAnchors(
         anchors,
         parsed.houseNumber,
-        parsed.streetName
+        parsed.streetName,
+        detectedRegion?.canonicalCityName
       );
       if (anchoredMatch) {
         results.push(anchoredMatch);
@@ -933,7 +956,7 @@ export async function searchPlaces(
       }
     }
 
-    // Tier 3a: Exact Nominatim direct results (only real OSM house_number or POI/street)
+    // Tier 3a: Exact Nominatim direct results
     for (const item of directItems) {
       const lat = parseFloat(item.lat);
       const lng = parseFloat(item.lon);
@@ -947,7 +970,7 @@ export async function searchPlaces(
       const formattedAddr = normalizeVietnameseAddress(
         [ward, district, city].filter(Boolean).join(', ') || item.display_name
       );
-      const key = `${name.toLowerCase()}|${ward.toLowerCase()}`;
+      const key = `${name.toLowerCase()}|${ward.toLowerCase()}|${city.toLowerCase()}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
         results.push({
@@ -958,7 +981,8 @@ export async function searchPlaces(
           category: item.type,
           ward,
           isInterpolated: false,
-          precision: hasRealHouse ? 'exact_verified' : parsed.houseNumber ? 'street_only' : 'exact_verified',
+          precision:
+            hasRealHouse || !parsed.houseNumber ? 'exact_verified' : 'street_only',
           precisionNote:
             !hasRealHouse && parsed.houseNumber && !anchoredMatch
               ? `Chưa có dữ liệu số nhà ${parsed.houseNumber} trên bản đồ mở — Chọn đoạn đường hoặc thêm Goong API Key trong Cài đặt`
@@ -979,7 +1003,8 @@ export async function searchPlaces(
           sItem.address?.neighbourhood ||
           sItem.address?.city_district ||
           '';
-        const key = `${road.toLowerCase()}|${ward.toLowerCase()}`;
+        const city = sItem.address?.city || sItem.address?.town || sItem.address?.state || '';
+        const key = `${road.toLowerCase()}|${ward.toLowerCase()}|${city.toLowerCase()}`;
         if (!wardGroups.has(key) && !seenKeys.has(key)) {
           wardGroups.set(key, sItem);
         }
@@ -990,7 +1015,12 @@ export async function searchPlaces(
         const road = sItem.address?.road || sItem.name || parsed.streetName;
         const ward = sItem.address?.suburb || sItem.address?.quarter || '';
         const district = sItem.address?.city_district || sItem.address?.district || '';
-        const city = sItem.address?.city || sItem.address?.town || sItem.address?.state || 'TP. Hồ Chí Minh';
+        const city =
+          sItem.address?.city ||
+          sItem.address?.town ||
+          sItem.address?.state ||
+          detectedRegion?.canonicalCityName ||
+          '';
         results.push({
           id: `street-${sItem.place_id}`,
           name: road,
@@ -1033,16 +1063,174 @@ export async function searchPlaces(
       }
     }
 
-    // Keep real-anchored match at the very top, sort others by distance
+    // Sort by proximity to searchAnchor (target province center if specified, else user GPS)
     const pinnedTop = anchoredMatch ? [anchoredMatch] : [];
     const rest = results
       .filter((r) => !anchoredMatch || r.id !== anchoredMatch.id)
-      .sort((a, b) => calculateHaversineKm(near, a.coords) - calculateHaversineKm(near, b.coords));
+      .sort(
+        (a, b) =>
+          calculateHaversineKm(searchAnchor, a.coords) -
+          calculateHaversineKm(searchAnchor, b.coords)
+      );
 
     return [...pinnedTop, ...rest].slice(0, 10);
   } catch (err) {
     if ((err as Error).name === 'AbortError') return [];
     return [];
+  }
+}
+
+function mapOsmTagsToVietnameseCategory(tags?: Record<string, string>): string {
+  if (!tags) return 'Vị trí đã ghim';
+  const amenity = tags.amenity;
+  const tourism = tags.tourism;
+  const shop = tags.shop;
+  const leisure = tags.leisure;
+  const office = tags.office;
+  const building = tags.building;
+
+  if (amenity === 'restaurant' || amenity === 'fast_food' || amenity === 'food_court') return 'Nhà hàng & Quán ăn';
+  if (amenity === 'cafe' || amenity === 'bar' || amenity === 'pub') return 'Quán cà phê';
+  if (amenity === 'hospital' || amenity === 'clinic' || amenity === 'pharmacy') return 'Y tế & Nhà thuốc';
+  if (amenity === 'school' || amenity === 'university' || amenity === 'college') return 'Trường học';
+  if (amenity === 'bank' || amenity === 'atm') return 'Ngân hàng';
+  if (amenity === 'fuel') return 'Trạm xăng';
+  if (amenity === 'parking') return 'Bãi đỗ xe';
+  if (tourism === 'hotel' || tourism === 'hostel' || tourism === 'guest_house' || tourism === 'resort') return 'Khách sạn & Lưu trú';
+  if (tourism === 'attraction' || tourism === 'museum' || tourism === 'viewpoint') return 'Điểm tham quan';
+  if (leisure === 'park' || leisure === 'garden') return 'Công viên';
+  if (shop) return 'Cửa hàng & Mua sắm';
+  if (office || building === 'office' || building === 'commercial') return 'Tòa nhà văn phòng';
+  if (tags.highway === 'bus_stop') return 'Trạm xe buýt';
+  if (building && building !== 'yes') return 'Tòa nhà';
+  return 'Địa điểm';
+}
+
+/**
+ * Tap-to-Inspect Place: Queries Overpass around:35m for nearest named POI (restaurant, cafe, hotel,
+ * building, etc.) AND Nominatim Reverse zoom=18 in parallel so tapping ANYWHERE on Default,
+ * Satellite, or Terrain map reveals the real place name and full Vietnamese address.
+ */
+export async function inspectMapCoordinate(
+  coords: GeoPoint,
+  userLocation: GeoPoint
+): Promise<MapTapInspectResult> {
+  const distanceFromUserMeters = Math.round(calculateHaversineKm(userLocation, coords) * 1000);
+
+  const overpassQl = `[out:json][timeout:4];(node["name"](around:35,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)});way["name"](around:35,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}););out center 15;`;
+  const nomReverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&zoom=18&addressdetails=1&accept-language=vi`;
+
+  const overCtrl = new AbortController();
+  const overTimeout = window.setTimeout(() => overCtrl.abort(), 4200);
+
+  try {
+    const [overRes, nomRes] = await Promise.allSettled([
+      fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: `data=${encodeURIComponent(overpassQl)}`,
+        signal: overCtrl.signal,
+      }).then((r) => (r.ok ? (r.json() as Promise<{ elements?: OverpassElement[] }>) : { elements: [] })),
+      fetch(nomReverseUrl).then((r) =>
+        r.ok
+          ? (r.json() as Promise<{
+              name?: string;
+              display_name?: string;
+              address?: {
+                house_number?: string;
+                road?: string;
+                tourism?: string;
+                amenity?: string;
+                building?: string;
+                suburb?: string;
+                quarter?: string;
+                neighbourhood?: string;
+                city_district?: string;
+                district?: string;
+                city?: string;
+                town?: string;
+                state?: string;
+              };
+            }>)
+          : null
+      ),
+    ]);
+
+    // 1. Find nearest named POI within 30m from Overpass
+    let bestPoi: { name: string; category: string; distMeters: number } | null = null;
+    if (overRes.status === 'fulfilled') {
+      for (const el of overRes.value.elements ?? []) {
+        const name = el.tags?.name?.trim();
+        const lat = el.lat ?? el.center?.lat;
+        const lng = el.lon ?? el.center?.lon;
+        if (!name || lat == null || lng == null) continue;
+        // Skip pure highway road lines so we prioritize actual buildings/POIs
+        if (el.tags?.highway && el.tags.highway !== 'bus_stop' && !el.tags.amenity && !el.tags.shop && !el.tags.tourism) {
+          continue;
+        }
+        const d = calculateHaversineKm(coords, { lat, lng }) * 1000;
+        if (d <= 32 && (!bestPoi || d < bestPoi.distMeters)) {
+          bestPoi = {
+            name,
+            category: mapOsmTagsToVietnameseCategory(el.tags),
+            distMeters: d,
+          };
+        }
+      }
+    }
+
+    // 2. Parse Nominatim Reverse Vietnamese administrative address
+    const nomData = nomRes.status === 'fulfilled' ? nomRes.value : null;
+    const addr = nomData?.address;
+    const houseRoad = [addr?.house_number, addr?.road].filter(Boolean).join(' ').trim();
+    const adminParts = [
+      addr?.suburb || addr?.quarter || addr?.neighbourhood,
+      addr?.city_district || addr?.district,
+      addr?.city || addr?.town || addr?.state,
+    ].filter(Boolean);
+
+    const fullAddress = normalizeVietnameseAddress(
+      [houseRoad, ...adminParts].filter(Boolean).join(', ') ||
+        nomData?.display_name ||
+        `${coords.lat.toFixed(5)}°N, ${coords.lng.toFixed(5)}°E`
+    );
+
+    if (bestPoi) {
+      return {
+        coords,
+        placeName: bestPoi.name,
+        categoryLabel: bestPoi.category,
+        fullAddress,
+        distanceFromUserMeters,
+      };
+    }
+
+    const fallbackName =
+      addr?.tourism ||
+      addr?.amenity ||
+      addr?.building ||
+      nomData?.name ||
+      houseRoad ||
+      adminParts[0] ||
+      'Vị trí đã ghim';
+
+    return {
+      coords,
+      placeName: fallbackName,
+      categoryLabel: houseRoad ? 'Địa chỉ đường phố' : 'Vị trí đã ghim',
+      fullAddress,
+      distanceFromUserMeters,
+    };
+  } catch {
+    return {
+      coords,
+      placeName: 'Vị trí đã ghim',
+      categoryLabel: 'Tọa độ GPS',
+      fullAddress: `${coords.lat.toFixed(5)}°N, ${coords.lng.toFixed(5)}°E`,
+      distanceFromUserMeters,
+    };
+  } finally {
+    window.clearTimeout(overTimeout);
   }
 }
 

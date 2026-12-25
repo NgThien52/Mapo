@@ -83,24 +83,38 @@ export const PlaceDetailSheet: React.FC<PlaceDetailSheetProps> = ({
               <MapPin className="w-6 h-6" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
-                  {place.name}
-                </h3>
-                {place.precision === 'interpolated_anchored' && (
-                  <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-mapo-primary text-[11px] font-bold">
-                    {place.precisionNote || 'Nội suy giữa 2 mốc thật'}
-                  </span>
-                )}
-                {place.precision === 'street_only' && (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
-                    Chỉ khớp tên đường
-                  </span>
-                )}
-              </div>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
-                {place.address}
-              </p>
+              {place.isLoading ? (
+                <div className="space-y-2 py-0.5 animate-pulse">
+                  <div className="h-5 w-44 rounded-lg bg-slate-200 dark:bg-slate-700" />
+                  <div className="h-3.5 w-64 max-w-full rounded-lg bg-slate-200/80 dark:bg-slate-800" />
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                      {place.name}
+                    </h3>
+                    {place.category && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                        {place.category}
+                      </span>
+                    )}
+                    {place.precision === 'interpolated_anchored' && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/50 text-mapo-primary text-[11px] font-bold">
+                        {place.precisionNote || 'Nội suy giữa 2 mốc thật'}
+                      </span>
+                    )}
+                    {place.precision === 'street_only' && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                        Chỉ khớp tên đường
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
+                    {place.address}
+                  </p>
+                </>
+              )}
               {place.precision === 'street_only' && (
                 <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 space-y-1.5">
                   <p className="text-xs text-amber-800 dark:text-amber-200 leading-snug">

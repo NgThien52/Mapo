@@ -63,6 +63,7 @@ interface MapCanvasProps {
   onSelectAlert: (alert: RoadAlert) => void;
   onAddMeasurePoint: (lngLat: [number, number]) => void;
   onSelectRouteIndex?: (index: number) => void;
+  onMapTapInspect?: (coords: GeoPoint) => void;
   onUserDragMap?: () => void;
   onNavCameraFree?: () => void;
 }
@@ -107,6 +108,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onSelectAlert,
   onAddMeasurePoint,
   onSelectRouteIndex,
+  onMapTapInspect,
   onUserDragMap,
   onNavCameraFree,
 }) => {
@@ -128,6 +130,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const measureRef = useRef<MeasureState>(measureState);
   const onAddMeasurePointRef = useRef(onAddMeasurePoint);
   const onSelectRouteIndexRef = useRef(onSelectRouteIndex);
+  const onMapTapInspectRef = useRef(onMapTapInspect);
   const onUserDragMapRef = useRef(onUserDragMap);
   const onNavCameraFreeRef = useRef(onNavCameraFree);
   const isNavigatingRef = useRef(isNavigating);
@@ -153,6 +156,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   measureRef.current = measureState;
   onAddMeasurePointRef.current = onAddMeasurePoint;
   onSelectRouteIndexRef.current = onSelectRouteIndex;
+  onMapTapInspectRef.current = onMapTapInspect;
   onUserDragMapRef.current = onUserDragMap;
   onNavCameraFreeRef.current = onNavCameraFree;
   isNavigatingRef.current = isNavigating;
@@ -466,8 +470,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           const idx = hits[0].properties?.routeIndex;
           if (typeof idx === 'number') {
             onSelectRouteIndexRef.current?.(idx);
+            return;
           }
         }
+      }
+      if (!isNavigatingRef.current) {
+        onMapTapInspectRef.current?.({ lat: e.lngLat.lat, lng: e.lngLat.lng });
       }
     });
 

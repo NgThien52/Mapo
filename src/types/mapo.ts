@@ -278,6 +278,22 @@ export interface HouseNumberAnchor {
   coords: GeoPoint;
 }
 
+export interface DetectedRegionHint {
+  matchedKeyword: string;
+  canonicalCityName: string;
+  center: GeoPoint;
+  isRemoteRegion: boolean;
+}
+
+export interface MapTapInspectResult {
+  coords: GeoPoint;
+  placeName: string;
+  categoryLabel: string;
+  fullAddress: string;
+  distanceFromUserMeters: number;
+  isLoading?: boolean;
+}
+
 export interface SearchPlaceResult {
   id: string;
   name: string;
@@ -289,6 +305,7 @@ export interface SearchPlaceResult {
   precisionNote?: string;
   goongPlaceId?: string;
   ward?: string;
+  isLoading?: boolean;
 }
 
 export interface PhotoComment {

@@ -28,6 +28,7 @@ import {
   calculatePolylineDistanceMeters,
   fetchMultipleRoutesOSRM,
   fetchRoute,
+  inspectMapCoordinate,
   resolveGoongPlaceCoords,
   routeOptionToRouteData,
 } from './services/mapService';
@@ -169,6 +170,7 @@ export const App: React.FC = () => {
   const reroutingRef = useRef<boolean>(false);
   const lastNavPointRef = useRef<GeoPoint | null>(null);
   const currentStepIndexRef = useRef<number>(0);
+  const inspectReqIdRef = useRef<number>(0);
   const isNavigatingRef = useRef(isNavigating);
   const isDemoActiveRef = useRef(isDemoActive);
   const isCenteredRef = useRef(locationState.isCentered);
@@ -759,6 +761,40 @@ export const App: React.FC = () => {
     setLocationState((prev) => (prev.isCentered ? { ...prev, isCentered: false } : prev));
   }, []);
 
+  // Tap-to-Inspect Place anywhere on Default, Satellite, or Terrain map
+  const handleMapTapInspect = useCallback(async (coords: GeoPoint) => {
+    if (isNavigatingRef.current) return;
+
+    const reqId = ++inspectReqIdRef.current;
+    setRoute(null);
+    setRouteOptions([]);
+    setSelectedRouteIndex(0);
+    setNavState(null);
+    setActiveScenicAlert(null);
+
+    setSelectedPlace({
+      id: `tap-${reqId}`,
+      name: 'Đang tra cứu địa điểm...',
+      address: `${coords.lat.toFixed(5)}°N, ${coords.lng.toFixed(5)}°E`,
+      coords,
+      isLoading: true,
+    });
+    setUiFlowStage('viewing_place');
+
+    const inspected = await inspectMapCoordinate(coords, userLocationRef.current);
+    if (inspectReqIdRef.current !== reqId) return;
+
+    setSelectedPlace({
+      id: `tap-${reqId}`,
+      name: inspected.placeName,
+      address: inspected.fullAddress,
+      coords: inspected.coords,
+      category: inspected.categoryLabel,
+      precision: 'exact_verified',
+      isLoading: false,
+    });
+  }, []);
+
   // Step 1 of Google Maps flow: Selecting a search result ONLY drops Red Pin & opens PlaceDetailSheet
   const handleSelectPlace = useCallback(
     async (place: SearchPlaceResult) => {
@@ -1179,6 +1215,7 @@ export const App: React.FC = () => {
         onSelectAlert={handleSelectAlertPin}
         onAddMeasurePoint={handleAddMeasurePoint}
         onSelectRouteIndex={handleSelectRouteIndex}
+        onMapTapInspect={handleMapTapInspect}
         onUserDragMap={handleUserDragMap}
         onNavCameraFree={() => setIsNavCameraFollowing(false)}
       />
