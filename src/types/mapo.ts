@@ -144,6 +144,33 @@ export interface NavigationCameraState {
   userZoomLevel: number;
 }
 
+export type DemoScenarioId =
+  | 'none'
+  | 'full_tour'
+  | 'nav_scenic_drive'
+  | 'friend_radar_party'
+  | 'locket_checkin_feed'
+  | 'off_route_reroute';
+
+export interface FeatureGuideItem {
+  id: string;
+  badge: string;
+  title: string;
+  summary: string;
+  howToUseSteps: string[];
+  demoScenarioId: DemoScenarioId;
+  demoButtonLabel: string;
+  accentColor: string;
+}
+
+export interface DemoSandboxState {
+  activeScenario: DemoScenarioId;
+  isPaused: boolean;
+  speedMultiplier: 1 | 2;
+  demoFriends: FriendConnection[];
+  demoCheckIns: PhotoCheckIn[];
+}
+
 export interface RoadAlert {
   id: string;
   type: 'camera' | 'traffic' | 'scenic_spot';

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Layers, Loader2, MapPin, Search, Settings, X } from 'lucide-react';
+import { BookOpen, Layers, Loader2, MapPin, Search, Settings, Sparkles, X } from 'lucide-react';
 import type {
+  DemoScenarioId,
   DistanceUnit,
   GeoPoint,
   MapBaseType,
@@ -10,17 +11,20 @@ import type {
 } from '../types/mapo';
 import { calculateHaversineKm, formatDistance, searchPlaces } from '../services/mapService';
 
+const HAS_SEEN_GUIDE_KEY = 'mapo_has_seen_guide';
+
 interface TopFloatingBarProps {
   mapBaseType: MapBaseType;
   surfaceContrast: SurfaceContrastMode;
   overlays: MapOverlaysState;
   distanceUnit: DistanceUnit;
   userLocation: GeoPoint;
-  isDemoActive: boolean;
+  activeDemoScenario: DemoScenarioId;
   isNavigating: boolean;
   onSelectPlace: (place: SearchPlaceResult) => void;
   onOpenLayers: () => void;
   onOpenSettings: () => void;
+  onOpenGuide: () => void;
 }
 
 export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
@@ -29,17 +33,51 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
   overlays,
   distanceUnit,
   userLocation,
-  isDemoActive,
+  activeDemoScenario,
   isNavigating,
   onSelectPlace,
   onOpenLayers,
   onOpenSettings,
+  onOpenGuide,
 }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchPlaceResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [showGuideTooltip, setShowGuideTooltip] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // First-visit welcome tooltip under Guide button (auto-hides after 6s)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(HAS_SEEN_GUIDE_KEY)) return;
+    } catch {
+      return;
+    }
+    const showTimer = window.setTimeout(() => setShowGuideTooltip(true), 900);
+    const hideTimer = window.setTimeout(() => {
+      setShowGuideTooltip(false);
+      try {
+        localStorage.setItem(HAS_SEEN_GUIDE_KEY, '1');
+      } catch {
+        // Ignore
+      }
+    }, 6900);
+
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, []);
+
+  const dismissGuideTooltip = () => {
+    setShowGuideTooltip(false);
+    try {
+      localStorage.setItem(HAS_SEEN_GUIDE_KEY, '1');
+    } catch {
+      // Ignore
+    }
+  };
 
   // Debounced Photon search (350ms)
   useEffect(() => {
@@ -84,6 +122,7 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
   }
 
   const isDarkSurface = surfaceContrast === 'dark-glass';
+  const isDemoActive = activeDemoScenario !== 'none';
   const hasCustomLayerActive = mapBaseType !== 'default' || overlays.traffic;
 
   const surfaceClass = isDarkSurface
@@ -230,6 +269,46 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
           )}
         </div>
 
+        {/* Guide & Demo Lab Pill Button */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              dismissGuideTooltip();
+              onOpenGuide();
+            }}
+            aria-label="Mở Guide & Demo Lab"
+            title="Hướng dẫn tính năng & Phòng Lab mô phỏng"
+            className={`relative h-12 px-3 rounded-2xl flex items-center gap-1.5 font-extrabold text-xs active:scale-95 transition-all ${surfaceClass}`}
+          >
+            <BookOpen strokeWidth={2.25} className="w-4 h-4 text-mapo-primary shrink-0" />
+            <span className="hidden xs:inline sm:inline">Guide</span>
+            {isDemoActive && (
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            )}
+          </button>
+
+          {/* First-visit Welcome Tooltip */}
+          {showGuideTooltip && (
+            <div className="absolute right-0 mt-2.5 w-64 p-3 rounded-2xl bg-slate-900/95 text-white shadow-2xl border border-sky-400/40 animate-fadeIn z-30">
+              <div className="flex items-start gap-2">
+                <Sparkles className="w-4 h-4 text-mapo-accent shrink-0 mt-0.5" />
+                <p className="text-[11px] font-medium leading-relaxed flex-1">
+                  Mới dùng Mapo? Bấm <strong>Guide</strong> để xem hướng dẫn &amp; chạy thử các tính năng!
+                </p>
+                <button
+                  type="button"
+                  onClick={dismissGuideTooltip}
+                  aria-label="Đóng gợi ý"
+                  className="p-0.5 text-slate-400 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Google Maps-style Layers Button */}
         <button
           type="button"
@@ -253,17 +332,10 @@ export const TopFloatingBar: React.FC<TopFloatingBarProps> = ({
           type="button"
           onClick={onOpenSettings}
           aria-label="Cài đặt"
-          title="Cài đặt giao diện, Demo Mode & OTA"
+          title="Cài đặt hồ sơ, giao diện & OTA"
           className={`relative shrink-0 h-12 w-12 rounded-2xl flex items-center justify-center hover:text-mapo-primary active:scale-95 transition-all ${surfaceClass}`}
         >
           <Settings strokeWidth={2.2} className="w-5 h-5" />
-          {isDemoActive && (
-            <span
-              className={`absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-mapo-alert ring-2 animate-pulse ${
-                isDarkSurface ? 'ring-slate-900' : 'ring-white'
-              }`}
-            />
-          )}
         </button>
       </div>
     </header>

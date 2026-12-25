@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { Bell, Camera, CheckCircle2, Sparkles, Square, X } from 'lucide-react';
+import { Bell, Camera, CheckCircle2, Sparkles, X } from 'lucide-react';
 import { MapCanvas, type CameraTarget } from './components/MapCanvas';
 import { TopFloatingBar } from './components/TopFloatingBar';
 import { NavigationBanner } from './components/NavigationBanner';
@@ -13,6 +13,8 @@ import { TravelTimelineSheet } from './components/TravelTimelineSheet';
 import { MapLayersSheet } from './components/MapLayersSheet';
 import { SettingsModal } from './components/SettingsModal';
 import { MeasureToolBar } from './components/MeasureToolBar';
+import { FeatureGuideModal } from './components/FeatureGuideModal';
+import { ActiveDemoBanner } from './components/ActiveDemoBanner';
 import {
   INITIAL_FRIENDS,
   INITIAL_PHOTOS,
@@ -64,6 +66,8 @@ import { initOtaUpdater } from './services/otaService';
 import type {
   ActiveNavigationState,
   AppSettings,
+  DemoSandboxState,
+  DemoScenarioId,
   FriendConnection,
   FriendProfile,
   GeoPoint,
@@ -99,11 +103,18 @@ export const App: React.FC = () => {
   const [realPhotos, setRealPhotos] = useState<PhotoCheckIn[]>([]);
   const [realFriends, setRealFriends] = useState<FriendConnection[]>(() => loadRealFriends());
 
-  // STRICTLY ISOLATED DEMO DATA (populated ONLY while Demo Mode is active)
-  const [isDemoActive, setIsDemoActive] = useState(false);
-  const [demoPhotos, setDemoPhotos] = useState<PhotoCheckIn[]>([]);
+  // STRICTLY ISOLATED DEMO SANDBOX STATE (in RAM only, never pollutes IndexedDB/localStorage)
+  const [demoSandbox, setDemoSandbox] = useState<DemoSandboxState>({
+    activeScenario: 'none',
+    isPaused: false,
+    speedMultiplier: 1,
+    demoFriends: [],
+    demoCheckIns: [],
+  });
+  const isDemoActive = demoSandbox.activeScenario !== 'none';
   const [demoFriends, setDemoFriends] = useState<FriendProfile[]>([]);
   const [demoAlerts, setDemoAlerts] = useState<RoadAlert[]>([]);
+  const demoPhotos = demoSandbox.demoCheckIns;
 
   const [commentsMap, setCommentsMap] = useState<Record<string, PhotoComment[]>>(() =>
     loadComments()
@@ -120,6 +131,7 @@ export const App: React.FC = () => {
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
 
   // Modals, Sheets & Map Tools state
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isLayersOpen, setIsLayersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -402,8 +414,13 @@ export const App: React.FC = () => {
 
   const handleStopDemo = useCallback(() => {
     demoEngineRef.current?.stop();
-    setIsDemoActive(false);
-    setDemoPhotos([]);
+    setDemoSandbox({
+      activeScenario: 'none',
+      isPaused: false,
+      speedMultiplier: 1,
+      demoFriends: [],
+      demoCheckIns: [],
+    });
     setDemoFriends([]);
     setDemoAlerts([]);
     setIsNavigating(false);
@@ -416,7 +433,7 @@ export const App: React.FC = () => {
     passedScenicIdsRef.current.clear();
     announcedAlertIdRef.current = null;
     lastNavPointRef.current = null;
-    pushToast('Đã tắt Demo Mode', 'Bản đồ đã trở về 100% dữ liệu thật của bạn.');
+    pushToast('Đã tắt Demo & dọn dữ liệu mẫu', 'Bản đồ đã trở về 100% dữ liệu thật của bạn.');
   }, [pushToast]);
 
   // Android Hardware Back Button & Desktop Escape key handler
@@ -428,6 +445,10 @@ export const App: React.FC = () => {
       }
       if (selectedPhotoId) {
         setSelectedPhotoId(null);
+        return true;
+      }
+      if (isGuideOpen) {
+        setIsGuideOpen(false);
         return true;
       }
       if (isSettingsOpen) {
@@ -491,6 +512,7 @@ export const App: React.FC = () => {
   }, [
     isCameraOpen,
     selectedPhotoId,
+    isGuideOpen,
     isSettingsOpen,
     isLayersOpen,
     isFriendsOpen,
@@ -763,75 +785,170 @@ export const App: React.FC = () => {
     flyTo(pos, 17.5, 50, 'fly', 700, heading);
   }, [flyTo, navState]);
 
-  const handleToggleDemo = useCallback(async () => {
+  const handleStartDemoScenario = useCallback(
+    async (scenarioId: DemoScenarioId) => {
+      if (scenarioId === 'none') {
+        handleStopDemo();
+        return;
+      }
+
+      demoEngineRef.current?.stop();
+      setIsFriendsOpen(false);
+      setIsTimelineOpen(false);
+      setIsLayersOpen(false);
+      setSelectedPhotoId(null);
+      setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
+      currentStepIndexRef.current = 0;
+      passedScenicIdsRef.current.clear();
+      announcedAlertIdRef.current = null;
+      lastNavPointRef.current = null;
+
+      if (scenarioId === 'friend_radar_party') {
+        setDemoFriends(INITIAL_FRIENDS);
+        setDemoAlerts([]);
+        setDemoSandbox((prev) => ({
+          ...prev,
+          activeScenario: 'friend_radar_party',
+          isPaused: false,
+          demoCheckIns: [],
+        }));
+        setIsFriendsOpen(true);
+        pushToast('Đã bật Radar bạn bè mẫu', '5 bạn bè giả lập đã xuất hiện trên bản đồ (Sandbox).');
+        return;
+      }
+
+      if (scenarioId === 'locket_checkin_feed') {
+        setDemoFriends([]);
+        setDemoAlerts([]);
+        setDemoSandbox((prev) => ({
+          ...prev,
+          activeScenario: 'locket_checkin_feed',
+          isPaused: false,
+          demoCheckIns: INITIAL_PHOTOS,
+        }));
+        setIsTimelineOpen(true);
+        pushToast('Đã nạp bộ kỷ niệm mẫu', 'Bạn có thể thử tạo Share Card ngay trong Nhật ký!');
+        return;
+      }
+
+      // Driving scenarios: 'full_tour' or 'nav_scenic_drive'
+      if (!demoEngineRef.current) {
+        demoEngineRef.current = new DemoEngine();
+      }
+
+      const isFull = scenarioId === 'full_tour';
+      setDemoFriends(isFull ? INITIAL_FRIENDS : []);
+      setDemoAlerts(INITIAL_ROAD_ALERTS);
+      setDemoSandbox((prev) => ({
+        ...prev,
+        activeScenario: scenarioId,
+        isPaused: false,
+        demoCheckIns: isFull ? INITIAL_PHOTOS : [],
+      }));
+      setIsNavCameraFollowing(true);
+
+      pushToast(
+        isFull ? 'Đang khởi chạy Full Tour ✨' : 'Đang mô phỏng Lái Xe & Cảnh Đẹp 🚗',
+        'Lộ trình mẫu: Nhà thờ Đức Bà → Cầu Ba Son → Thảo Điền',
+        'info'
+      );
+
+      await demoEngineRef.current.start(
+        {
+          onRouteReady: (demoRoute, routeScenicAlerts) => {
+            setDemoAlerts([...routeScenicAlerts, ...INITIAL_ROAD_ALERTS]);
+            setRoute(demoRoute);
+            currentStepIndexRef.current = 0;
+            setIsNavCameraFollowing(true);
+            setIsNavigating(true);
+          },
+          onPositionUpdate: (pos, spd) => {
+            setLocationState((prev) => ({
+              ...prev,
+              coords: pos,
+              status: 'locked',
+              updatedAt: Date.now(),
+            }));
+            setSpeedKmh(spd);
+          },
+          onFriendCheckIn: isFull
+            ? (newPhoto) => {
+                setDemoSandbox((prev) => ({
+                  ...prev,
+                  demoCheckIns: [newPhoto, ...prev.demoCheckIns],
+                }));
+                pushToast(
+                  `${newPhoto.userName} vừa check-in gần bạn! 📸`,
+                  `${newPhoto.locationName} — Bấm để xem ngay`,
+                  'photo',
+                  { photoId: newPhoto.id, coords: newPhoto.coords }
+                );
+              }
+            : undefined,
+          onCompleted: () => {
+            setSpeedKmh(0);
+            pushToast(
+              'Hoàn thành chuyến đi mẫu! 🎉',
+              'Bấm "Tắt Demo" để dọn sạch dữ liệu giả lập.',
+              'success'
+            );
+          },
+        },
+        {
+          speedMultiplier: demoSandbox.speedMultiplier,
+          includeFriendCheckInEvent: isFull,
+        }
+      );
+    },
+    [demoSandbox.speedMultiplier, handleStopDemo, pushToast]
+  );
+
+  const handleToggleDemo = useCallback(() => {
     if (isDemoActive) {
       handleStopDemo();
-      return;
+    } else {
+      handleStartDemoScenario('full_tour');
     }
+  }, [isDemoActive, handleStopDemo, handleStartDemoScenario]);
 
-    if (!demoEngineRef.current) {
-      demoEngineRef.current = new DemoEngine();
-    }
-
-    setIsFriendsOpen(false);
-    setIsTimelineOpen(false);
-    setIsLayersOpen(false);
-    setSelectedPhotoId(null);
-    setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
-    currentStepIndexRef.current = 0;
-    passedScenicIdsRef.current.clear();
-    announcedAlertIdRef.current = null;
-    lastNavPointRef.current = null;
-
-    // Load isolated mock data ONLY into Demo layers (never touching IndexedDB)
-    setDemoFriends(INITIAL_FRIENDS);
-    setDemoPhotos(INITIAL_PHOTOS);
-    setDemoAlerts(INITIAL_ROAD_ALERTS);
-    setIsDemoActive(true);
-    setIsNavCameraFollowing(true);
-
-    pushToast(
-      'Đang khởi chạy Demo Mode ✨',
-      'Lộ trình mẫu: Nhà thờ Đức Bà → Cầu Ba Son → Thảo Điền',
-      'info'
-    );
-
-    await demoEngineRef.current.start({
-      onRouteReady: (demoRoute, routeScenicAlert) => {
-        setDemoAlerts([routeScenicAlert, ...INITIAL_ROAD_ALERTS]);
-        setRoute(demoRoute);
-        currentStepIndexRef.current = 0;
-        setIsNavCameraFollowing(true);
-        setIsNavigating(true);
-      },
-      onPositionUpdate: (pos, spd) => {
-        setLocationState((prev) => ({
-          ...prev,
-          coords: pos,
-          status: 'locked',
-          updatedAt: Date.now(),
-        }));
-        setSpeedKmh(spd);
-      },
-      onFriendCheckIn: (newPhoto) => {
-        setDemoPhotos((prev) => [newPhoto, ...prev]);
-        pushToast(
-          `${newPhoto.userName} vừa check-in gần bạn! 📸`,
-          `${newPhoto.locationName} — Bấm để xem ngay`,
-          'photo',
-          { photoId: newPhoto.id, coords: newPhoto.coords }
-        );
-      },
-      onCompleted: () => {
-        setSpeedKmh(0);
-        pushToast(
-          'Hoàn thành chuyến đi mẫu! 🎉',
-          'Bấm "Kết thúc" để tắt Demo Mode và quay lại dữ liệu thật.',
-          'success'
-        );
-      },
+  const handleToggleDemoPause = useCallback(() => {
+    setDemoSandbox((prev) => {
+      const nextPaused = !prev.isPaused;
+      demoEngineRef.current?.setPaused(nextPaused);
+      return { ...prev, isPaused: nextPaused };
     });
-  }, [isDemoActive, handleStopDemo, pushToast]);
+  }, []);
+
+  const handleToggleDemoSpeed = useCallback(() => {
+    setDemoSandbox((prev) => {
+      const nextSpeed: 1 | 2 = prev.speedMultiplier === 1 ? 2 : 1;
+      demoEngineRef.current?.setSpeedMultiplier(nextSpeed);
+      return { ...prev, speedMultiplier: nextSpeed };
+    });
+  }, []);
+
+  const handleRunGuideAction = useCallback(
+    (featureId: string, scenarioId: DemoScenarioId) => {
+      if (featureId === 'guide-layers') {
+        setIsLayersOpen(true);
+        return;
+      }
+      if (featureId === 'guide-locket') {
+        setIsCameraOpen(true);
+        return;
+      }
+      if (featureId === 'guide-search') {
+        const landmark81: GeoPoint = { lat: 10.7949, lng: 106.7218 };
+        flyTo(landmark81, 16, 0, 'fly', 800);
+        handleRouteToDestination(landmark81, 'Landmark 81, Bình Thạnh, TP.HCM');
+        return;
+      }
+      if (scenarioId !== 'none') {
+        handleStartDemoScenario(scenarioId);
+      }
+    },
+    [flyTo, handleRouteToDestination, handleStartDemoScenario]
+  );
 
   const handleSavePhoto = useCallback(
     async (newPhoto: PhotoCheckIn) => {
@@ -854,7 +971,10 @@ export const App: React.FC = () => {
   const handleDeletePhoto = useCallback(
     async (photoId: string) => {
       setRealPhotos((prev) => prev.filter((p) => p.id !== photoId));
-      setDemoPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setDemoSandbox((prev) => ({
+        ...prev,
+        demoCheckIns: prev.demoCheckIns.filter((p) => p.id !== photoId),
+      }));
       setSelectedPhotoId((curr) => (curr === photoId ? null : curr));
       await deleteCheckIn(photoId);
       pushToast('Đã xóa kỷ niệm khỏi bản đồ', 'Ghim check-in và dữ liệu đã được gỡ bỏ.', 'info');
@@ -877,7 +997,10 @@ export const App: React.FC = () => {
       });
 
     setRealPhotos((prev) => updateList(prev, true));
-    setDemoPhotos((prev) => updateList(prev, false));
+    setDemoSandbox((prev) => ({
+      ...prev,
+      demoCheckIns: updateList(prev.demoCheckIns, false),
+    }));
   }, []);
 
   const handleAddReaction = useCallback((photoId: string, emoji: string) => {
@@ -890,7 +1013,10 @@ export const App: React.FC = () => {
       });
 
     setRealPhotos((prev) => updateList(prev, true));
-    setDemoPhotos((prev) => updateList(prev, false));
+    setDemoSandbox((prev) => ({
+      ...prev,
+      demoCheckIns: updateList(prev.demoCheckIns, false),
+    }));
   }, []);
 
   const handleAddComment = useCallback(
@@ -964,36 +1090,29 @@ export const App: React.FC = () => {
         onNavCameraFree={() => setIsNavCameraFollowing(false)}
       />
 
-      {/* Floating Header (Logo, Photon Search, Layers Button, Settings Button) */}
+      {/* Floating Header (Logo, Photon Search, Guide Pill, Layers Button, Settings Button) */}
       <TopFloatingBar
         mapBaseType={settings.mapBaseType}
         surfaceContrast={surfaceContrast}
         overlays={settings.overlays}
         distanceUnit={settings.distanceUnit}
         userLocation={userLocation}
-        isDemoActive={isDemoActive}
+        activeDemoScenario={demoSandbox.activeScenario}
         isNavigating={isNavigating}
         onSelectPlace={handleSelectPlace}
         onOpenLayers={() => setIsLayersOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* Compact Floating Demo Status Pill */}
-      {isDemoActive && !isNavigating && (
-        <div className="fixed top-[72px] left-1/2 -translate-x-1/2 z-30 animate-fadeIn">
-          <button
-            type="button"
-            onClick={handleStopDemo}
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-mapo-alert text-white text-xs font-extrabold shadow-lg shadow-orange-500/30 border border-white/30"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-mapo-accent" />
-            <span>Demo Mode đang chạy</span>
-            <span className="inline-flex items-center gap-1 bg-white/20 px-2 py-0.5 rounded-full text-[10px]">
-              <Square className="w-2.5 h-2.5 fill-current" /> Dừng
-            </span>
-          </button>
-        </div>
-      )}
+      {/* Compact Floating Active Demo Control Banner (Pause/Play, 1x/2x, Stop) */}
+      <ActiveDemoBanner
+        demoSandbox={demoSandbox}
+        isNavigating={isNavigating}
+        onTogglePause={handleToggleDemoPause}
+        onToggleSpeed={handleToggleDemoSpeed}
+        onStopDemo={handleStopDemo}
+      />
 
       {/* Route Preview Card & Live 3D Turn-by-Turn Navigation Banner */}
       <NavigationBanner
@@ -1110,6 +1229,18 @@ export const App: React.FC = () => {
         onOpenCamera={() => setIsCameraOpen(true)}
         onOpenTimeline={() => setIsTimelineOpen(true)}
         onRecenterGps={handleRecenterGps}
+      />
+
+      {/* Guide & Interactive At-Home Demo Testing Lab Modal */}
+      <FeatureGuideModal
+        isOpen={isGuideOpen}
+        demoSandbox={demoSandbox}
+        onClose={() => setIsGuideOpen(false)}
+        onRunGuideAction={handleRunGuideAction}
+        onStartScenario={handleStartDemoScenario}
+        onTogglePause={handleToggleDemoPause}
+        onToggleSpeed={handleToggleDemoSpeed}
+        onResetDemo={handleStopDemo}
       />
 
       {/* Google Maps-style Map Layers Sheet */}

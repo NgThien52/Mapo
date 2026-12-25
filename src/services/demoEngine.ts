@@ -103,20 +103,37 @@ export function playSoftAlertChime(): void {
 }
 
 export interface DemoEngineCallbacks {
-  onRouteReady: (route: RouteData, routeScenicAlert: RoadAlert) => void;
+  onRouteReady: (route: RouteData, routeScenicAlerts: RoadAlert[]) => void;
   onPositionUpdate: (pos: GeoPoint, speedKmh: number, progress: number) => void;
-  onFriendCheckIn: (photo: PhotoCheckIn) => void;
+  onFriendCheckIn?: (photo: PhotoCheckIn) => void;
   onCompleted: () => void;
+}
+
+export interface DemoEngineOptions {
+  speedMultiplier?: 1 | 2;
+  includeFriendCheckInEvent?: boolean;
 }
 
 export class DemoEngine {
   private moveIntervalId: number | null = null;
   private friendTimeoutId: number | null = null;
   private running = false;
+  private paused = false;
+  private speedMultiplier: 1 | 2 = 1;
 
-  async start(callbacks: DemoEngineCallbacks): Promise<void> {
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+  }
+
+  setSpeedMultiplier(multiplier: 1 | 2): void {
+    this.speedMultiplier = multiplier;
+  }
+
+  async start(callbacks: DemoEngineCallbacks, options: DemoEngineOptions = {}): Promise<void> {
     this.stop();
     this.running = true;
+    this.paused = false;
+    this.speedMultiplier = options.speedMultiplier ?? 1;
 
     let route: RouteData;
     try {
@@ -163,29 +180,39 @@ export class DemoEngine {
     const cumulative = buildCumulativeDistances(coords);
     const totalLengthMeters = cumulative[cumulative.length - 1];
 
-    // Place scenic sunset waypoint directly ON the OSRM route (~28% along route)
-    // so route-offset countdown triggers at 300m ahead and auto-dismisses once passed (< 15m)!
-    const scenicOffset = Math.min(totalLengthMeters * 0.3, Math.max(420, totalLengthMeters * 0.18));
-    const scenicSample = samplePointAtDistance(coords, cumulative, scenicOffset);
-    const routeScenicAlert: RoadAlert = {
-      id: `alert-demo-sunset-${Date.now()}`,
-      type: 'scenic_spot',
-      title: 'Góc ngắm hoàng hôn cực đẹp',
-      description: 'Góc nhìn toàn cảnh sông Sài Gòn & trung tâm Quận 1 cực chill để check-in!',
-      coords: scenicSample.point,
-    };
+    // Place 2 scenic spots directly ON the OSRM route centerline (~20% and ~58% along route)
+    const scenicOffset1 = Math.min(totalLengthMeters * 0.28, Math.max(380, totalLengthMeters * 0.18));
+    const scenicOffset2 = Math.min(totalLengthMeters * 0.72, Math.max(scenicOffset1 + 650, totalLengthMeters * 0.56));
 
-    // Collect maneuver locations for realistic deceleration within 80m of intersections
+    const sample1 = samplePointAtDistance(coords, cumulative, scenicOffset1);
+    const sample2 = samplePointAtDistance(coords, cumulative, scenicOffset2);
+
+    const routeScenicAlerts: RoadAlert[] = [
+      {
+        id: `alert-demo-sunset-1-${Date.now()}`,
+        type: 'scenic_spot',
+        title: 'Góc ngắm hoàng hôn Cầu Ba Son',
+        description: 'Góc nhìn toàn cảnh sông Sài Gòn & trung tâm Quận 1 cực chill để check-in!',
+        coords: sample1.point,
+      },
+      {
+        id: `alert-demo-sunset-2-${Date.now()}`,
+        type: 'scenic_spot',
+        title: 'Góc chụp skyline Landmark 81 cực nét',
+        description: 'Đoạn đường thoáng rộng hướng thẳng về tòa tháp cao nhất Việt Nam.',
+        coords: sample2.point,
+      },
+    ];
+
     const maneuverPoints: GeoPoint[] = (route.detailedSteps ?? [])
       .filter((s) => s.maneuverType !== 'depart')
       .map((s) => s.maneuverLocation);
 
-    callbacks.onRouteReady(route, routeScenicAlert);
+    callbacks.onRouteReady(route, routeScenicAlerts);
 
     let traveledMeters = 0;
     const tickMs = 200;
 
-    // Emit initial point
     const startSample = samplePointAtDistance(coords, cumulative, 0);
     callbacks.onPositionUpdate(
       { ...startSample.point, heading: startSample.heading, speed: 32 },
@@ -193,13 +220,11 @@ export class DemoEngine {
       0
     );
 
-    // Move smoothly along exact OSRM polyline vertices with intersection slowdown (25 km/h within 80m)
     this.moveIntervalId = window.setInterval(() => {
-      if (!this.running) return;
+      if (!this.running || this.paused) return;
 
       const currentSample = samplePointAtDistance(coords, cumulative, traveledMeters);
 
-      // Check proximity to any upcoming intersection maneuver
       let nearIntersection = false;
       for (const mp of maneuverPoints) {
         if (calculateHaversineKm(currentSample.point, mp) * 1000 <= 80) {
@@ -208,12 +233,10 @@ export class DemoEngine {
         }
       }
 
-      // Smooth speed: 25 km/h near intersections, 34-42 km/h on straight roads
       const baseSpeed = nearIntersection ? 25 : 37 + Math.sin(traveledMeters * 0.015) * 4;
       const speedKmh = Math.round(baseSpeed);
 
-      // Visual simulation factor (~2.2x real time so trip is engaging yet easy to observe turns)
-      const stepMeters = ((speedKmh / 3.6) * (tickMs / 1000)) * 2.2;
+      const stepMeters = ((speedKmh / 3.6) * (tickMs / 1000)) * 2.1 * this.speedMultiplier;
       traveledMeters += stepMeters;
 
       if (traveledMeters >= totalLengthMeters) {
@@ -240,20 +263,22 @@ export class DemoEngine {
       );
     }, tickMs);
 
-    // At 4.5 seconds: Friend posts a new check-in photo nearby
-    this.friendTimeoutId = window.setTimeout(() => {
-      if (!this.running) return;
-      playSoftAlertChime();
-      callbacks.onFriendCheckIn({
-        ...DEMO_FRIEND_CHECKIN,
-        id: `photo-demo-${Date.now()}`,
-        timestamp: Date.now(),
-      });
-    }, 4500);
+    if (options.includeFriendCheckInEvent !== false && callbacks.onFriendCheckIn) {
+      this.friendTimeoutId = window.setTimeout(() => {
+        if (!this.running) return;
+        playSoftAlertChime();
+        callbacks.onFriendCheckIn?.({
+          ...DEMO_FRIEND_CHECKIN,
+          id: `photo-demo-${Date.now()}`,
+          timestamp: Date.now(),
+        });
+      }, 4500);
+    }
   }
 
   stop(): void {
     this.running = false;
+    this.paused = false;
     if (this.moveIntervalId !== null) {
       clearInterval(this.moveIntervalId);
       this.moveIntervalId = null;
