@@ -208,7 +208,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         source: INTERACTIVE_POIS_SOURCE_ID,
         minzoom: 15,
         paint: {
-          'circle-radius': 16,
+          'circle-radius': 20,
           'circle-color': '#0EA5E9',
           'circle-opacity': 0.01,
           'circle-stroke-width': 0,
@@ -514,15 +514,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     });
 
-    // Preload interactive viewport POIs when zoomed in (>= 15.5) with 600ms debounce
+    // Preload interactive viewport POIs when zoomed in (>= 15.2) with 600ms debounce
     const scheduleViewportPoiLoad = () => {
       if (poiFetchTimerRef.current !== null) {
         window.clearTimeout(poiFetchTimerRef.current);
       }
-      if (map.getZoom() < 15.5) return;
+      if (map.getZoom() < 15.2) return;
 
       poiFetchTimerRef.current = window.setTimeout(async () => {
-        if (map.getZoom() < 15.5) return;
+        if (map.getZoom() < 15.2) return;
         const b = map.getBounds();
         const latPad = (b.getNorth() - b.getSouth()) * 0.15;
         const lngPad = (b.getEast() - b.getWest()) * 0.15;
@@ -631,13 +631,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         }
       }
 
-      // 2. Smart Snap-to-Nearest-POI within 32m from preloaded viewport POIs (0ms instant!)
+      // 2. Smart Snap-to-Nearest-POI within 40m from preloaded viewport POIs (0ms instant!)
       if (viewportPoisRef.current.length > 0) {
         let nearest: PlaceDetailData | null = null;
         let nearestDist = Infinity;
         for (const p of viewportPoisRef.current) {
           const d = calculateHaversineKm(tapCoords, p.coords) * 1000;
-          if (d <= 32 && d < nearestDist) {
+          if (d <= 40 && d < nearestDist) {
             nearestDist = d;
             nearest = p;
           }

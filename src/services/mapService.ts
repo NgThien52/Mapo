@@ -1087,18 +1087,34 @@ export function translateOsmCategory(tags?: Record<string, string>): string {
   const tourism = tags.tourism;
   const shop = tags.shop;
   const leisure = tags.leisure;
+  const sport = tags.sport;
   const office = tags.office;
   const healthcare = tags.healthcare;
   const building = tags.building;
+  const craft = tags.craft;
 
+  if (leisure === 'fitness_centre' || sport === 'fitness' || sport === 'gym') {
+    return 'Phòng tập gym • Thể hình';
+  }
+  if (leisure === 'park' || leisure === 'garden') {
+    return 'Công viên • Không gian xanh';
+  }
+  if (
+    leisure === 'sports_centre' ||
+    leisure === 'pitch' ||
+    leisure === 'swimming_pool' ||
+    Boolean(sport)
+  ) {
+    return 'Trung tâm thể thao';
+  }
   if (shop === 'hairdresser' || shop === 'beauty' || shop === 'cosmetics') {
-    return 'Tiệm cắt tóc • Salon làm đẹp';
+    return 'Salon tóc • Làm đẹp';
   }
   if (shop === 'convenience' || shop === 'supermarket' || shop === 'mall') {
     return 'Cửa hàng tiện lợi • Siêu thị';
   }
   if (amenity === 'restaurant' || amenity === 'fast_food' || amenity === 'food_court') {
-    return 'Nhà hàng';
+    return 'Nhà hàng • Quán ăn';
   }
   if (amenity === 'cafe' || amenity === 'bar' || amenity === 'pub') {
     return 'Quán cà phê';
@@ -1110,10 +1126,15 @@ export function translateOsmCategory(tags?: Record<string, string>): string {
     amenity === 'dentist' ||
     healthcare
   ) {
-    return 'Nhà thuốc • Cơ sở y tế';
+    return 'Nhà thuốc • Y tế';
   }
-  if (amenity === 'school' || amenity === 'university' || amenity === 'college') {
-    return 'Trường học';
+  if (
+    amenity === 'school' ||
+    amenity === 'kindergarten' ||
+    amenity === 'university' ||
+    amenity === 'college'
+  ) {
+    return 'Trường học • Cơ sở giáo dục';
   }
   if (amenity === 'bank' || amenity === 'atm') return 'Ngân hàng';
   if (amenity === 'fuel') return 'Trạm xăng';
@@ -1129,8 +1150,11 @@ export function translateOsmCategory(tags?: Record<string, string>): string {
   if (tourism === 'attraction' || tourism === 'museum' || tourism === 'viewpoint') {
     return 'Điểm tham quan';
   }
-  if (leisure === 'park' || leisure === 'garden') return 'Công viên';
+  if (building === 'apartments' || building === 'residential') {
+    return 'Chung cư • Khu căn hộ';
+  }
   if (shop) return 'Cửa hàng • Mua sắm';
+  if (craft) return 'Cơ sở dịch vụ • Sửa chữa';
   if (office || building === 'office' || building === 'commercial') {
     return 'Tòa nhà văn phòng • Công ty';
   }
@@ -1184,7 +1208,7 @@ export async function fetchViewportPois(
   const n = bounds.north.toFixed(5);
   const e = bounds.east.toFixed(5);
 
-  const ql = `[out:json][timeout:6];(node["name"]["shop"](${s},${w},${n},${e});node["name"]["amenity"](${s},${w},${n},${e});node["name"]["tourism"](${s},${w},${n},${e});node["name"]["office"](${s},${w},${n},${e});node["name"]["healthcare"](${s},${w},${n},${e});way["name"]["amenity"](${s},${w},${n},${e});way["name"]["shop"](${s},${w},${n},${e});way["name"]["building"](${s},${w},${n},${e}););out center 150;`;
+  const ql = `[out:json][timeout:6];(node["name"][!"highway"][!"boundary"][!"waterway"][!"railway"](${s},${w},${n},${e});way["name"][!"highway"][!"boundary"][!"waterway"][!"railway"](${s},${w},${n},${e}););out center 220;`;
 
   const timeoutCtrl = new AbortController();
   const tid = window.setTimeout(() => timeoutCtrl.abort(), 6200);
@@ -1241,9 +1265,10 @@ export async function fetchViewportPois(
 }
 
 /**
- * Tap-to-Inspect Place: Queries Overpass around:35m for nearest named POI (restaurant, cafe, hotel,
- * building, etc.) AND Nominatim Reverse zoom=18 in parallel so tapping ANYWHERE on Default,
- * Satellite, or Terrain map reveals the real place name and full Vietnamese address.
+ * Tap-to-Inspect Place: Queries Overpass around:45m for ALL named OSM nodes/ways (excluding
+ * roads/boundaries) AND Nominatim Reverse zoom=18 in parallel so tapping ANYWHERE on Default,
+ * Satellite, or Terrain map reveals the real place name (gyms, parks, shops, apartments, etc.)
+ * and full Vietnamese address.
  */
 export async function inspectMapCoordinate(
   coords: GeoPoint,
@@ -1251,11 +1276,11 @@ export async function inspectMapCoordinate(
 ): Promise<MapTapInspectResult> {
   const distanceFromUserMeters = Math.round(calculateHaversineKm(userLocation, coords) * 1000);
 
-  const overpassQl = `[out:json][timeout:4];(node["name"](around:35,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)});way["name"](around:35,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}););out center 15;`;
+  const overpassQl = `[out:json][timeout:5];(node["name"][!"highway"][!"boundary"](around:45,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)});way["name"][!"highway"][!"boundary"](around:45,${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}););out center 15;`;
   const nomReverseUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&zoom=18&addressdetails=1&accept-language=vi`;
 
   const overCtrl = new AbortController();
-  const overTimeout = window.setTimeout(() => overCtrl.abort(), 4200);
+  const overTimeout = window.setTimeout(() => overCtrl.abort(), 5200);
 
   try {
     const [overRes, nomRes] = await Promise.allSettled([
@@ -1290,12 +1315,14 @@ export async function inspectMapCoordinate(
       ),
     ]);
 
-    // 1. Find nearest named POI within 32m from Overpass
+    // 1. Find nearest named POI within 45m from Overpass
     let bestPoi: {
       name: string;
       category: string;
       coords: GeoPoint;
       distMeters: number;
+      poiHouseRoad: string;
+      poiFullAddress: string;
       openingHours?: string;
       phone?: string;
       website?: string;
@@ -1306,23 +1333,20 @@ export async function inspectMapCoordinate(
         const lat = el.lat ?? el.center?.lat;
         const lng = el.lon ?? el.center?.lon;
         if (!name || lat == null || lng == null) continue;
-        if (
-          el.tags?.highway &&
-          el.tags.highway !== 'bus_stop' &&
-          !el.tags.amenity &&
-          !el.tags.shop &&
-          !el.tags.tourism
-        ) {
-          continue;
-        }
         const d = calculateHaversineKm(coords, { lat, lng }) * 1000;
-        if (d <= 32 && (!bestPoi || d < bestPoi.distMeters)) {
+        if (d <= 45 && (!bestPoi || d < bestPoi.distMeters)) {
           const contact = extractOsmContactMeta(el.tags);
+          const poiHouseRoad = [el.tags?.['addr:housenumber'], el.tags?.['addr:street']]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
           bestPoi = {
             name,
             category: translateOsmCategory(el.tags),
             coords: { lat, lng },
             distMeters: d,
+            poiHouseRoad,
+            poiFullAddress: buildAddressFromOsmTags(el.tags),
             openingHours: contact.openingHours,
             phone: contact.phone,
             website: contact.website,
@@ -1348,11 +1372,15 @@ export async function inspectMapCoordinate(
     );
 
     if (bestPoi) {
+      const mergedAddress = bestPoi.poiHouseRoad
+        ? normalizeVietnameseAddress([bestPoi.poiHouseRoad, ...adminParts].filter(Boolean).join(', '))
+        : bestPoi.poiFullAddress || fullAddress;
+
       return {
         coords: bestPoi.coords,
         placeName: bestPoi.name,
         categoryLabel: bestPoi.category,
-        fullAddress,
+        fullAddress: mergedAddress,
         distanceFromUserMeters: Math.round(calculateHaversineKm(userLocation, bestPoi.coords) * 1000),
         openingHours: bestPoi.openingHours,
         phone: bestPoi.phone,
