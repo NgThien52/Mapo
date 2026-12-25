@@ -25,16 +25,9 @@ export const HIGH_DPI_TILE_CONFIG: HighDpiTileConfig = {
   maxzoom: 19,
 };
 
-export function getZoomConstraints(baseType: MapBaseType): MapZoomConstraints {
-  if (baseType === 'default') {
-    return {
-      minZoom: 2.2,
-      maxZoom: 19.5,
-      tileMaxZoom: HIGH_DPI_TILE_CONFIG.maxzoom,
-    };
-  }
+export function getZoomConstraints(_baseType: MapBaseType): MapZoomConstraints {
   return {
-    minZoom: 2.2,
+    minZoom: 2,
     maxZoom: 19,
     tileMaxZoom: HIGH_DPI_TILE_CONFIG.maxzoom,
   };

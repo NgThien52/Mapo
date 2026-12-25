@@ -291,29 +291,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     }
   };
 
-  // Initialize MapLibre GL map once with Retina High-DPI & strict zoom/world bounds
+  // Initialize MapLibre GL map once with safe WebGL viewport settings
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    const container = containerRef.current;
+    if (!container || mapRef.current) return;
 
-    const initialZoom = getZoomConstraints(mapBaseType);
     const map = new maplibregl.Map({
-      container: containerRef.current,
+      container,
       style: getMapStyleSpec(mapBaseType, resolvedTheme),
       center: [userLocation.lng, userLocation.lat],
-      zoom: 13.6,
-      minZoom: initialZoom.minZoom,
-      maxZoom: initialZoom.maxZoom,
-      renderWorldCopies: false,
-      maxBounds: [
-        [-180, -82],
-        [180, 82],
-      ],
-      pitch: 0,
-      bearing: 0,
-      pixelRatio: Math.max(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2),
+      zoom: 16,
+      minZoom: 2,
+      maxZoom: 19,
       antialias: true,
-      fadeDuration: 120,
-      maxTileCacheSize: 250,
+      fadeDuration: 150,
       attributionControl: false,
     });
 
@@ -322,10 +313,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const applyGradingOnce = () => {
       if (baseTypeRef.current !== 'default' || fallbackAppliedRef.current) return;
       if (isGradingAppliedRef.current === styleKeyRef.current) return;
-      // Mark BEFORE setPaintProperty calls to guarantee zero infinite styledata loops
       isGradingAppliedRef.current = styleKeyRef.current;
       tuneMapStyleLayers(map, resolvedThemeRef.current === 'dark');
     };
+
+    map.on('load', () => {
+      map.resize();
+    });
 
     map.on('style.load', () => {
       applyGradingOnce();
@@ -364,9 +358,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }
     });
 
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            map.resize();
+          })
+        : null;
+    resizeObserver?.observe(container);
+
     mapRef.current = map;
 
     return () => {
+      resizeObserver?.disconnect();
       userMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
       photoMarkersRef.current.forEach((m) => m.remove());
@@ -703,7 +706,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`fixed inset-0 w-full h-[100dvh] z-0 ${
+      className={`absolute inset-0 w-full h-full z-0 ${
         mapBaseType === 'satellite' ? 'mapo-satellite-enhance' : ''
       }`}
       aria-label="Bản đồ du lịch Mapo"
