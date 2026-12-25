@@ -30,6 +30,7 @@ import {
   tuneMapStyleLayers,
 } from '../services/mapService';
 import { MOOD_META } from '../services/imageProcessor';
+import { findNearbyOfflinePlace, incrementSavedByCache } from '../services/offlinePoiDb';
 import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
 
 export interface CameraTarget {
@@ -651,6 +652,27 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           });
           return;
         }
+      }
+
+      // 2b. Check local IndexedDB Offline POI Cache within 30m (0ms, 0 API calls!)
+      const offlineCachedPoi = findNearbyOfflinePlace(tapCoords.lat, tapCoords.lng, 30);
+      if (offlineCachedPoi) {
+        incrementSavedByCache(1);
+        onSelectPoiInstantRef.current?.({
+          id: offlineCachedPoi.id,
+          name: offlineCachedPoi.name,
+          category: offlineCachedPoi.category || 'Địa điểm Offline',
+          fullAddress: offlineCachedPoi.fullAddress,
+          coords: offlineCachedPoi.coords,
+          distanceMeters: Math.round(
+            calculateHaversineKm(userLocationRef.current, offlineCachedPoi.coords) * 1000
+          ),
+          openingHours: offlineCachedPoi.openingHours,
+          phone: offlineCachedPoi.phone,
+          website: offlineCachedPoi.website,
+          precision: 'exact_verified',
+        });
+        return;
       }
 
       // 3. Direct tap on Vector Map POI symbol feature

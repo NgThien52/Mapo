@@ -38,6 +38,7 @@ import {
   loadCachedLocation,
   startBackgroundLocationWatch,
 } from './services/locationService';
+import { initOfflinePoiDb, upsertOfflinePlace } from './services/offlinePoiDb';
 import {
   deleteCheckIn,
   loadComments,
@@ -251,6 +252,11 @@ export const App: React.FC = () => {
 
   const surfaceContrast: SurfaceContrastMode =
     resolvedTheme === 'dark' || settings.mapBaseType === 'satellite' ? 'dark-glass' : 'light-glass';
+
+  // Warm up IndexedDB Offline POI database on boot
+  useEffect(() => {
+    void initOfflinePoiDb();
+  }, []);
 
   // Sync Tailwind dark class, root text scale & persist settings
   useEffect(() => {
@@ -783,7 +789,11 @@ export const App: React.FC = () => {
     });
     setUiFlowStage('viewing_place');
 
-    const inspected = await inspectMapCoordinate(coords, userLocationRef.current);
+    const inspected = await inspectMapCoordinate(
+      coords,
+      userLocationRef.current,
+      settings.geocoding
+    );
     if (inspectReqIdRef.current !== reqId) return;
 
     setSelectedPlace({
@@ -798,7 +808,7 @@ export const App: React.FC = () => {
       precision: 'exact_verified',
       isLoading: false,
     });
-  }, []);
+  }, [settings.geocoding]);
 
   // 0ms Instant POI Selection when tapping a preloaded viewport POI or vector POI
   const handleSelectPoiInstant = useCallback(async (poi: PlaceDetailData) => {
@@ -848,6 +858,21 @@ export const App: React.FC = () => {
         place.goongPlaceId && settings.geocoding.goongApiKey
           ? await resolveGoongPlaceCoords(place, settings.geocoding.goongApiKey)
           : place;
+
+      // Auto-learn selected search place into IndexedDB offline cache
+      if (resolved.offlineSource !== 'seed_offline') {
+        void upsertOfflinePlace({
+          id: resolved.id,
+          name: resolved.name,
+          category: resolved.category || 'Địa điểm',
+          fullAddress: resolved.address,
+          coords: resolved.coords,
+          openingHours: resolved.openingHours,
+          phone: resolved.phone,
+          website: resolved.website,
+          source: place.goongPlaceId ? 'goong_cached' : 'osm_cached',
+        });
+      }
 
       setMeasureState({ active: false, points: [], totalDistanceMeters: 0 });
       setIsNavigating(false);

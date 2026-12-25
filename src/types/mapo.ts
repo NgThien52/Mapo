@@ -311,6 +311,28 @@ export interface PlaceDetailData {
   isLoading?: boolean;
 }
 
+export interface OfflineCachedPlace {
+  id: string;
+  name: string;
+  normalizedSearchText: string;
+  category: string;
+  fullAddress: string;
+  coords: GeoPoint;
+  openingHours?: string;
+  phone?: string;
+  website?: string;
+  source: 'seed_offline' | 'goong_cached' | 'osm_cached';
+  updatedAt: number;
+}
+
+export interface DailyGoongQuotaState {
+  dateKey: string;
+  callsToday: number;
+  savedByCacheCount: number;
+}
+
+export type SearchTriggerMode = 'offline_instant' | 'explicit_submit';
+
 export interface SearchPlaceResult {
   id: string;
   name: string;
@@ -326,6 +348,8 @@ export interface SearchPlaceResult {
   goongPlaceId?: string;
   ward?: string;
   isLoading?: boolean;
+  isOfflineCache?: boolean;
+  offlineSource?: 'seed_offline' | 'goong_cached' | 'osm_cached';
 }
 
 export interface PhotoComment {
