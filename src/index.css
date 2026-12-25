@@ -1,0 +1,249 @@
+@import 'maplibre-gl/dist/maplibre-gl.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overflow-x: hidden;
+    overscroll-behavior: none;
+    font-family: 'Be Vietnam Pro', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.maplibregl-ctrl-attrib {
+  font-size: 10px !important;
+  opacity: 0.72;
+  border-radius: 9999px !important;
+  padding: 2px 8px !important;
+  margin-bottom: calc(env(safe-area-inset-bottom) + 4px) !important;
+}
+
+.maplibregl-ctrl-bottom-right {
+  bottom: 84px !important;
+  right: 8px !important;
+}
+
+/* Custom User GPS Pulse Marker */
+.mapo-user-marker {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.mapo-user-pulse {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: rgba(14, 165, 233, 0.36);
+  animation: mapoRadarPulse 2.1s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+.mapo-user-dot {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+  border: 3px solid #ffffff;
+  box-shadow: 0 3px 12px rgba(14, 165, 233, 0.65);
+  z-index: 2;
+}
+
+.mapo-user-nav-arrow {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #0ea5e9, #0284c7);
+  border: 3px solid #ffffff;
+  box-shadow: 0 6px 18px rgba(14, 165, 233, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  transition: transform 0.2s linear;
+}
+
+@keyframes mapoRadarPulse {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.9;
+  }
+  75% {
+    transform: scale(2.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.45);
+    opacity: 0;
+  }
+}
+
+/* Locket-style Instant Photo Pin */
+.mapo-photo-pin {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: bottom center;
+}
+
+.mapo-photo-pin:hover,
+.mapo-photo-pin:active {
+  transform: scale(1.12) translateY(-3px);
+  z-index: 30;
+}
+
+.mapo-photo-frame {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  border: 3.5px solid #ffffff;
+  background: #0f172a;
+  overflow: hidden;
+  box-shadow: 0 10px 24px -4px rgba(15, 23, 42, 0.45);
+}
+
+.mapo-photo-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mapo-photo-tip {
+  width: 14px;
+  height: 14px;
+  background: #ffffff;
+  transform: rotate(45deg);
+  margin-top: -8px;
+  border-radius: 2px;
+  box-shadow: 3px 3px 8px rgba(15, 23, 42, 0.25);
+}
+
+.mapo-photo-mood {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.32);
+  z-index: 3;
+}
+
+/* Friend Avatar Marker */
+.mapo-friend-pin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  transition: transform 0.2s ease;
+}
+
+.mapo-friend-pin:hover {
+  transform: scale(1.07);
+}
+
+.mapo-friend-bubble {
+  max-width: 175px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
+  border: 1px solid rgba(14, 165, 233, 0.25);
+  margin-bottom: 4px;
+}
+
+.dark .mapo-friend-bubble {
+  background: rgba(30, 41, 59, 0.94);
+  color: #f8fafc;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.mapo-friend-avatar-wrap {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border: 3px solid #ffffff;
+  background: #e0f2fe;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.35);
+  overflow: hidden;
+}
+
+.mapo-friend-avatar-wrap.is-moving {
+  border-color: #facc15;
+}
+
+.mapo-friend-avatar-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Road Alert Pin */
+.mapo-alert-pin {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: 2.5px solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  cursor: pointer;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.32);
+  transition: transform 0.2s ease;
+}
+
+.mapo-alert-pin:hover {
+  transform: scale(1.15);
+}
+
+/* Custom thin scrollbars inside sheets */
+.mapo-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.mapo-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}

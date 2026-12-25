@@ -1,0 +1,418 @@
+import React, { useEffect, useRef } from 'react';
+import maplibregl from 'maplibre-gl';
+import type {
+  FriendProfile,
+  GeoPoint,
+  MapStyleMode,
+  PhotoCheckIn,
+  RoadAlert,
+  RouteData,
+} from '../types/mapo';
+import { getMapStyleSpec } from '../services/mapService';
+import { MOOD_META } from '../services/imageProcessor';
+import { FALLBACK_PHOTO_URLS } from '../data/mockSocialData';
+
+export interface CameraTarget {
+  coords: GeoPoint;
+  zoom?: number;
+  pitch?: number;
+  bearing?: number;
+  id: number;
+}
+
+interface MapCanvasProps {
+  mapStyle: MapStyleMode;
+  userLocation: GeoPoint;
+  photos: PhotoCheckIn[];
+  friends: FriendProfile[];
+  alerts: RoadAlert[];
+  route: RouteData | null;
+  isNavigating: boolean;
+  cameraTarget: CameraTarget | null;
+  onSelectPhoto: (photo: PhotoCheckIn) => void;
+  onSelectFriend: (friend: FriendProfile) => void;
+  onSelectAlert: (alert: RoadAlert) => void;
+}
+
+const ROUTE_SOURCE_ID = 'mapo-route-source';
+const ROUTE_CASING_LAYER_ID = 'mapo-route-casing';
+const ROUTE_LINE_LAYER_ID = 'mapo-route-line';
+
+export const MapCanvas: React.FC<MapCanvasProps> = ({
+  mapStyle,
+  userLocation,
+  photos,
+  friends,
+  alerts,
+  route,
+  isNavigating,
+  cameraTarget,
+  onSelectPhoto,
+  onSelectFriend,
+  onSelectAlert,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const styleRef = useRef<MapStyleMode>(mapStyle);
+  const routeRef = useRef<RouteData | null>(route);
+
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const photoMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const friendMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const alertMarkersRef = useRef<maplibregl.Marker[]>([]);
+
+  routeRef.current = route;
+
+  const syncRouteLayer = (map: maplibregl.Map, currentRoute: RouteData | null) => {
+    if (!map.isStyleLoaded()) return;
+
+    const geojson: GeoJSON.FeatureCollection = currentRoute
+      ? {
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: {},
+              geometry: {
+                type: 'LineString',
+                coordinates: currentRoute.coordinates,
+              },
+            },
+          ],
+        }
+      : {
+          type: 'FeatureCollection',
+          features: [],
+        };
+
+    const existingSource = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+    if (existingSource) {
+      existingSource.setData(geojson);
+    } else {
+      map.addSource(ROUTE_SOURCE_ID, {
+        type: 'geojson',
+        data: geojson,
+      });
+
+      map.addLayer({
+        id: ROUTE_CASING_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#0369A1',
+          'line-width': 10,
+          'line-opacity': 0.9,
+        },
+      });
+
+      map.addLayer({
+        id: ROUTE_LINE_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#0EA5E9',
+          'line-width': 5.5,
+          'line-opacity': 1,
+        },
+      });
+    }
+  };
+
+  // Initialize MapLibre GL map once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: getMapStyleSpec(mapStyle),
+      center: [userLocation.lng, userLocation.lat],
+      zoom: 13.6,
+      pitch: 0,
+      bearing: 0,
+      attributionControl: false,
+    });
+
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+
+    map.on('style.load', () => {
+      syncRouteLayer(map, routeRef.current);
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      userMarkerRef.current?.remove();
+      destMarkerRef.current?.remove();
+      photoMarkersRef.current.forEach((m) => m.remove());
+      friendMarkersRef.current.forEach((m) => m.remove());
+      alertMarkersRef.current.forEach((m) => m.remove());
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Switch map style mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || styleRef.current === mapStyle) return;
+    styleRef.current = mapStyle;
+    map.setStyle(getMapStyleSpec(mapStyle));
+  }, [mapStyle]);
+
+  // Update User GPS marker (pulse radar or 3D navigation arrow)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!userMarkerRef.current) {
+      const el = document.createElement('div');
+      el.className = 'mapo-user-marker';
+      el.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
+      userMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([userLocation.lng, userLocation.lat])
+        .addTo(map);
+    } else {
+      userMarkerRef.current.setLngLat([userLocation.lng, userLocation.lat]);
+    }
+
+    const markerEl = userMarkerRef.current.getElement();
+    if (isNavigating) {
+      const heading = userLocation.heading ?? 0;
+      markerEl.innerHTML = `
+        <div class="mapo-user-pulse"></div>
+        <div class="mapo-user-nav-arrow" style="transform: rotate(${heading}deg)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+            <path d="M12 2L19 21L12 17L5 21L12 2Z" />
+          </svg>
+        </div>
+      `;
+    } else {
+      markerEl.innerHTML = `<div class="mapo-user-pulse"></div><div class="mapo-user-dot"></div>`;
+    }
+
+    // Smooth camera tracking in Navigation mode
+    if (isNavigating) {
+      map.easeTo({
+        center: [userLocation.lng, userLocation.lat],
+        zoom: 16.5,
+        pitch: 50,
+        bearing: userLocation.heading ?? map.getBearing(),
+        duration: 420,
+      });
+    }
+  }, [userLocation, isNavigating]);
+
+  // Reset pitch/bearing when exiting Navigation mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!isNavigating && map.getPitch() > 5) {
+      map.easeTo({
+        pitch: 0,
+        bearing: 0,
+        zoom: Math.min(map.getZoom(), 14.5),
+        duration: 600,
+      });
+    }
+  }, [isNavigating]);
+
+  // Handle explicit camera flyTo targets
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !cameraTarget) return;
+    map.flyTo({
+      center: [cameraTarget.coords.lng, cameraTarget.coords.lat],
+      zoom: cameraTarget.zoom ?? 15.2,
+      pitch: cameraTarget.pitch ?? 0,
+      bearing: cameraTarget.bearing ?? 0,
+      duration: 950,
+      essential: true,
+    });
+  }, [cameraTarget]);
+
+  // Draw / update OSRM route & destination marker
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const apply = () => {
+      syncRouteLayer(map, route);
+    };
+
+    if (map.isStyleLoaded()) {
+      apply();
+    } else {
+      map.once('style.load', apply);
+    }
+
+    destMarkerRef.current?.remove();
+    destMarkerRef.current = null;
+
+    if (route && route.coordinates.length > 0) {
+      const destEl = document.createElement('div');
+      destEl.className = 'flex flex-col items-center';
+      destEl.innerHTML = `
+        <div style="background:#FF5A36;color:white;font-size:11px;font-weight:700;padding:3px 9px;border-radius:9999px;box-shadow:0 4px 12px rgba(255,90,54,0.45);margin-bottom:4px;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis;">
+          ${route.destinationName}
+        </div>
+        <div style="width:18px;height:18px;border-radius:9999px;background:#FF5A36;border:3px solid white;box-shadow:0 4px 12px rgba(15,23,42,0.4);"></div>
+      `;
+      destMarkerRef.current = new maplibregl.Marker({ element: destEl, anchor: 'bottom' })
+        .setLngLat([route.destinationCoords.lng, route.destinationCoords.lat])
+        .addTo(map);
+
+      if (!isNavigating) {
+        const bounds = new maplibregl.LngLatBounds();
+        route.coordinates.forEach(([lng, lat]) => bounds.extend([lng, lat]));
+        map.fitBounds(bounds, {
+          padding: { top: 120, bottom: 250, left: 48, right: 48 },
+          maxZoom: 15.8,
+          duration: 850,
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route]);
+
+  // Render Locket-style Instant Photo Check-In Markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    photoMarkersRef.current.forEach((m) => m.remove());
+    photoMarkersRef.current = [];
+
+    photos.forEach((photo) => {
+      const mood = MOOD_META[photo.mood];
+      const el = document.createElement('div');
+      el.className = 'mapo-photo-pin';
+      el.setAttribute('aria-label', `${photo.userName} check-in tại ${photo.locationName}`);
+
+      const frame = document.createElement('div');
+      frame.className = 'mapo-photo-frame';
+
+      const img = document.createElement('img');
+      img.src = photo.imageDataUrl;
+      img.alt = photo.locationName;
+      img.loading = 'lazy';
+      img.onerror = () => {
+        img.src = FALLBACK_PHOTO_URLS.saigonSunset;
+      };
+      frame.appendChild(img);
+
+      const badge = document.createElement('div');
+      badge.className = 'mapo-photo-mood';
+      badge.style.backgroundColor = mood.color;
+      badge.textContent = mood.emoji;
+
+      const tip = document.createElement('div');
+      tip.className = 'mapo-photo-tip';
+
+      el.appendChild(badge);
+      el.appendChild(frame);
+      el.appendChild(tip);
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectPhoto(photo);
+      });
+
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([photo.coords.lng, photo.coords.lat])
+        .addTo(map);
+      photoMarkersRef.current.push(marker);
+    });
+  }, [photos, onSelectPhoto]);
+
+  // Render Friend Radar Markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    friendMarkersRef.current.forEach((m) => m.remove());
+    friendMarkersRef.current = [];
+
+    friends.forEach((friend) => {
+      const el = document.createElement('div');
+      el.className = 'mapo-friend-pin';
+
+      const bubble = document.createElement('div');
+      bubble.className = 'mapo-friend-bubble';
+      bubble.textContent = `${friend.name} • ${friend.statusText}`;
+
+      const avatarWrap = document.createElement('div');
+      avatarWrap.className = `mapo-friend-avatar-wrap ${friend.isMoving ? 'is-moving' : ''}`;
+
+      const img = document.createElement('img');
+      img.src = friend.avatar;
+      img.alt = friend.name;
+      avatarWrap.appendChild(img);
+
+      el.appendChild(bubble);
+      el.appendChild(avatarWrap);
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectFriend(friend);
+      });
+
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([friend.coords.lng, friend.coords.lat])
+        .addTo(map);
+      friendMarkersRef.current.push(marker);
+    });
+  }, [friends, onSelectFriend]);
+
+  // Render Road Alert Markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    alertMarkersRef.current.forEach((m) => m.remove());
+    alertMarkersRef.current = [];
+
+    alerts.forEach((alert) => {
+      const el = document.createElement('div');
+      el.className = 'mapo-alert-pin';
+      if (alert.type === 'scenic_spot') {
+        el.style.backgroundColor = '#FACC15';
+        el.textContent = '🌅';
+      } else if (alert.type === 'camera') {
+        el.style.backgroundColor = '#FF5A36';
+        el.textContent = '📸';
+      } else {
+        el.style.backgroundColor = '#F97316';
+        el.textContent = '🚦';
+      }
+      el.title = alert.title;
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectAlert(alert);
+      });
+
+      const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([alert.coords.lng, alert.coords.lat])
+        .addTo(map);
+      alertMarkersRef.current.push(marker);
+    });
+  }, [alerts, onSelectAlert]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="fixed inset-0 w-full h-[100dvh] z-0"
+      aria-label="Bản đồ du lịch Mapo"
+    />
+  );
+};

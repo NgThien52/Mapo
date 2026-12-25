@@ -1,0 +1,160 @@
+import type { AppSettings, PhotoCheckIn, PhotoComment } from '../types/mapo';
+
+const DB_NAME = 'mapo_storage_db';
+const DB_VERSION = 1;
+const STORE_PHOTOS = 'photo_checkins';
+
+const KEY_SETTINGS = 'mapo_settings_v1';
+const KEY_PHOTOS_FALLBACK = 'mapo_photos_fallback_v1';
+const KEY_COMMENTS = 'mapo_comments_v1';
+const KEY_DISTANCE_KM = 'mapo_total_distance_km_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  mapStyle: 'light',
+  soundEnabled: true,
+  userName: 'Bạn (Mapo Explorer)',
+  userAvatar: 'https://api.dicebear.com/9.x/notionists/svg?seed=MapoExplorer&backgroundColor=b6e3f4',
+};
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB not supported'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_PHOTOS)) {
+        db.createObjectStore(STORE_PHOTOS, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function loadStoredPhotos(): Promise<PhotoCheckIn[] | null> {
+  try {
+    const db = await openDatabase();
+    return await new Promise<PhotoCheckIn[] | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_PHOTOS, 'readonly');
+      const store = tx.objectStore(STORE_PHOTOS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const list = (req.result as PhotoCheckIn[]) ?? [];
+        if (list.length === 0) {
+          resolve(null);
+        } else {
+          resolve(list.sort((a, b) => b.timestamp - a.timestamp));
+        }
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    try {
+      const raw = localStorage.getItem(KEY_PHOTOS_FALLBACK);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as PhotoCheckIn[];
+      return parsed.length > 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function saveAllPhotos(photos: PhotoCheckIn[]): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PHOTOS, 'readwrite');
+      const store = tx.objectStore(STORE_PHOTOS);
+      store.clear();
+      for (const photo of photos) {
+        store.put(photo);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    try {
+      // Keep recent 15 in localStorage fallback to stay well below quota
+      localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(photos.slice(0, 15)));
+    } catch {
+      // Ignore quota errors gracefully
+    }
+  }
+}
+
+export async function upsertPhoto(photo: PhotoCheckIn): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_PHOTOS, 'readwrite');
+      tx.objectStore(STORE_PHOTOS).put(photo);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    try {
+      const current = await loadStoredPhotos();
+      const merged = [photo, ...(current ?? []).filter((p) => p.id !== photo.id)];
+      localStorage.setItem(KEY_PHOTOS_FALLBACK, JSON.stringify(merged.slice(0, 15)));
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+export function loadSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(KEY_SETTINGS);
+    if (!raw) return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSettings(settings: AppSettings): void {
+  try {
+    localStorage.setItem(KEY_SETTINGS, JSON.stringify(settings));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadComments(): Record<string, PhotoComment[]> {
+  try {
+    const raw = localStorage.getItem(KEY_COMMENTS);
+    return raw ? (JSON.parse(raw) as Record<string, PhotoComment[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveComments(comments: Record<string, PhotoComment[]>): void {
+  try {
+    localStorage.setItem(KEY_COMMENTS, JSON.stringify(comments));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadTotalDistanceKm(): number {
+  try {
+    const raw = localStorage.getItem(KEY_DISTANCE_KM);
+    const val = raw ? parseFloat(raw) : 148.6;
+    return Number.isFinite(val) ? val : 148.6;
+  } catch {
+    return 148.6;
+  }
+}
+
+export function saveTotalDistanceKm(km: number): void {
+  try {
+    localStorage.setItem(KEY_DISTANCE_KM, km.toFixed(2));
+  } catch {
+    // Ignore
+  }
+}
