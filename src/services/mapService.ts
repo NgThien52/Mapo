@@ -8,9 +8,45 @@ export const DEFAULT_CENTER: GeoPoint = {
   lng: 106.7009,
 };
 
-export function getMapStyleSpec(mode: MapStyleMode): string | StyleSpecification {
+export function getMapStyleSpec(mode: MapStyleMode): StyleSpecification {
   if (mode === 'dark') {
-    return 'https://tiles.openfreemap.org/styles/dark';
+    return {
+      version: 8,
+      name: 'Mapo Dark Gray',
+      sources: {
+        esriDarkBase: {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+          attribution: 'Tiles © Esri — Dark Gray Canvas',
+        },
+        esriDarkLabels: {
+          type: 'raster',
+          tiles: [
+            'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+          ],
+          tileSize: 256,
+        },
+      },
+      layers: [
+        {
+          id: 'esri-dark-base-layer',
+          type: 'raster',
+          source: 'esriDarkBase',
+          minzoom: 0,
+          maxzoom: 19,
+        },
+        {
+          id: 'esri-dark-labels-layer',
+          type: 'raster',
+          source: 'esriDarkLabels',
+          minzoom: 0,
+          maxzoom: 19,
+        },
+      ],
+    };
   }
 
   if (mode === 'satellite') {
@@ -53,13 +89,9 @@ export function getMapStyleSpec(mode: MapStyleMode): string | StyleSpecification
     };
   }
 
-  return 'https://tiles.openfreemap.org/styles/liberty';
-}
-
-export function getFallbackOsmStyleSpec(): StyleSpecification {
   return {
     version: 8,
-    name: 'OpenStreetMap Fallback',
+    name: 'Mapo OpenStreetMap Light',
     sources: {
       osmRaster: {
         type: 'raster',
